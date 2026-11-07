@@ -26,6 +26,26 @@ targets:
         CFBundleDisplayName: "tyDB"
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+  tyDBUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: tyDB
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: tyDB
+schemes:
+  tyDB:
+    build:
+      targets:
+        tyDB: all
+        tyDBUITests: [test]
+    test:
+      targets: [tyDBUITests]
