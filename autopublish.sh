@@ -10,7 +10,7 @@
 #   autopublish.sh --dry-run  report what would happen; no build, upload or state change
 #   touch .autopublish/paused to pause, rm it to resume
 #
-# State in .autopublish/ (gitignored): last-sha (commit of the last published build), failed-sha
+# State in .autopublish/ (gitignored): last-sha (commit of the last published build), seen-sha, failed-sha
 # (a commit that failed once and is not retried), lock/. Log: ~/estudio/run/logs/tydb-autopublish.log
 emulate -L zsh
 setopt pipe_fail
@@ -19,7 +19,7 @@ BUNDLE=com.theoschmit.estudio.tydb; EXTERNAL=Friends
 WRAPPER=(Sources Resources project.yml Info.plist)   # what goes into the app; tests, docs and this script don't
 dry=0; [[ $1 == --dry-run ]] && dry=1
 mkdir -p $S $E/run/logs
-log() { print -r -- "$(date -Iseconds) $*" | tee -a $LOG }
+log() { local l="$(date -Iseconds) $*"; print -r -- $l >> $LOG; [[ -t 1 ]] && print -r -- $l }
 fail() { log "FAIL $*"; (( dry )) || estudio notify "tyDB autopublish FAILED: $*"; exit 1 }
 
 [[ -e $S/paused ]] && { log "paused"; exit 0 }
@@ -41,7 +41,8 @@ last=$(cat $S/last-sha 2>/dev/null); failed=$(cat $S/failed-sha 2>/dev/null)
 
 changed=(${(f)"$(git -C $APP diff --name-only $last $sha -- $WRAPPER)"})
 if (( ! $#changed )); then
-  log "no wrapper change in ${last[1,7]}..${sha[1,7]}; nothing to build"
+  # Logged once per new commit, not every 5 min.
+  [[ $(cat $S/seen-sha 2>/dev/null) == $sha ]] || { log "no wrapper change in ${last[1,7]}..${sha[1,7]}; nothing to build"; print $sha > $S/seen-sha }
   exit 0   # last-sha stays: it marks the last *published* wrapper, and diffs are always taken from it
 fi
 
