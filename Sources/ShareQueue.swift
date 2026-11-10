@@ -1,0 +1,579 @@
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+
+public enum ShareConstant {
+    public static let appGroupID = "group.com.theoschmit.estudio.tydb"
+}
+
+public struct IngestConfig: Codable, Sendable, Equatable {
+    public var discordWebhookURL: String = ""
+    public var resolverEndpointURL: String = ""
+
+    public init(discordWebhookURL: String = "", resolverEndpointURL: String = "") {
+        self.discordWebhookURL = discordWebhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.resolverEndpointURL = resolverEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var validWebhookURL: URL? {
+        guard !discordWebhookURL.isEmpty, let url = URL(string: discordWebhookURL),
+              url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
+    }
+
+    public var validResolverURL: URL? {
+        guard !resolverEndpointURL.isEmpty, let url = URL(string: resolverEndpointURL),
+              url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
+    }
+}
+
+public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
+    public enum Kind: String, Codable, Sendable {
+        case mediaFile
+        case directMediaURL
+        case socialLink
+    }
+
+    public enum Status: String, Codable, Sendable {
+        case queued
+        case downloading
+        case uploading
+        case waitingForDestination
+        case needsResolver
+        case uploaded
+        case failed
+
+        public var label: String {
+            switch self {
+            case .queued: return "Queued"
+            case .downloading: return "Downloading…"
+            case .uploading: return "Uploading…"
+            case .waitingForDestination: return "Waiting for destination"
+            case .needsResolver: return "Needs link resolver"
+            case .uploaded: return "Uploaded"
+            case .failed: return "Failed"
+            }
+        }
+    }
+
+    public var id: UUID
+    public var createdAt: Date
+    public var kind: Kind
+    public var title: String
+    public var sourceURL: String?
+    public var localFileName: String?
+    public var mimeType: String?
+    public var status: Status
+    public var statusDetail: String?
+
+    public init(
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        kind: Kind,
+        title: String,
+        sourceURL: String? = nil,
+        localFileName: String? = nil,
+        mimeType: String? = nil,
+        status: Status = .queued,
+        statusDetail: String? = nil
+    ) {
+        self.id = id
+        self.createdAt = createdAt
+        self.kind = kind
+        self.title = title
+        self.sourceURL = sourceURL
+        self.localFileName = localFileName
+        self.mimeType = mimeType
+        self.status = status
+        self.statusDetail = statusDetail
+    }
+}
+
+/// Pluggable destination for ingesting media or links into tyDB.
+public protocol IngestDestination: Sendable {
+    func ingest(item: ShareItem, localFileURL: URL?) async throws
+}
+
+public enum IngestError: LocalizedError, Sendable {
+    case missingDestination(String)
+    case missingNeedsResolver(String)
+    case missingLocalFile
+    case fileTooLarge(Int)
+    case httpError(Int, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingDestination(let msg): return msg
+        case .missingNeedsResolver(let msg): return msg
+        case .missingLocalFile: return "Local media file missing from shared container"
+        case .fileTooLarge(let bytes): return "File is \(bytes / (1024 * 1024)) MB (exceeds upload limit)"
+        case .httpError(let code, let body): return "HTTP \(code): \(body.prefix(120))"
+        }
+    }
+}
+
+/// Uploads media files as attachments to a watched Discord channel webhook (`server/bot.ts` ingests attachments).
+public struct DiscordWebhookDestination: IngestDestination {
+    public let webhookURL: URL
+    public var maxBytes: Int = 25 * 1024 * 1024
+
+    public init(webhookURL: URL) {
+        self.webhookURL = webhookURL
+    }
+
+    public func ingest(item: ShareItem, localFileURL: URL?) async throws {
+        guard let localFileURL, FileManager.default.fileExists(atPath: localFileURL.path) else {
+            throw IngestError.missingLocalFile
+        }
+        let data = try Data(contentsOf: localFileURL)
+        if data.count > maxBytes {
+            throw IngestError.fileTooLarge(data.count)
+        }
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: webhookURL, timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        let body = Self.buildMultipartBody(
+            boundary: boundary,
+            content: item.sourceURL.map { "Shared via tyDB iOS (\($0))" } ?? "Shared via tyDB iOS",
+            fileName: localFileURL.lastPathComponent,
+            mimeType: item.mimeType ?? ShareQueue.mimeType(for: localFileURL.pathExtension),
+            fileData: data
+        )
+        let (respData, resp) = try await URLSession.shared.upload(for: request, from: body)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let text = String(data: respData, encoding: .utf8) ?? ""
+            throw IngestError.httpError(http.statusCode, text)
+        }
+    }
+
+    public static func buildMultipartBody(
+        boundary: String,
+        content: String,
+        fileName: String,
+        mimeType: String,
+        fileData: Data
+    ) -> Data {
+        var body = Data()
+        let payloadJSON = try? JSONSerialization.data(withJSONObject: ["content": content])
+        if let payloadJSON {
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"payload_json\"\r\n".data(using: .utf8)!)
+            body.append("Content-Type: application/json\r\n\r\n".data(using: .utf8)!)
+            body.append(payloadJSON)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"files[0]\"; filename=\"\(fileName)\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
+        body.append(fileData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        return body
+    }
+}
+
+/// Sends a social page link to a configured resolver/ingest endpoint (e.g. aipc yt-dlp resolver).
+public struct ResolverEndpointDestination: IngestDestination {
+    public let endpointURL: URL
+    public let webhookDestination: DiscordWebhookDestination?
+
+    public init(endpointURL: URL, webhookDestination: DiscordWebhookDestination? = nil) {
+        self.endpointURL = endpointURL
+        self.webhookDestination = webhookDestination
+    }
+
+    public func ingest(item: ShareItem, localFileURL: URL?) async throws {
+        guard let sourceURL = item.sourceURL else {
+            throw IngestError.missingNeedsResolver("Missing URL to resolve")
+        }
+        var request = URLRequest(url: endpointURL, timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "url": sourceURL,
+            "file_url": sourceURL,
+            "source": "ios-share"
+        ])
+        let (data, resp) = try await URLSession.shared.data(for: request)
+        guard let http = resp as? HTTPURLResponse else { return }
+        if !(200...299).contains(http.statusCode) {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw IngestError.httpError(http.statusCode, text)
+        }
+        // If the resolver returned a direct media URL to forward to Discord webhook, download & forward it.
+        if let webhookDestination,
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let resolvedURLString = (json["media_url"] as? String) ?? (json["file_url"] as? String),
+           let resolvedURL = URL(string: resolvedURLString) {
+            let (fileData, fileResp) = try await URLSession.shared.data(from: resolvedURL)
+            let ext = ShareQueue.fileExtension(for: resolvedURL, mimeType: fileResp.mimeType)
+            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("resolved-\(item.id.uuidString).\(ext)")
+            try fileData.write(to: tempURL, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            try await webhookDestination.ingest(item: item, localFileURL: tempURL)
+        }
+    }
+}
+
+@MainActor
+@Observable
+public final class ShareQueue {
+    public static let shared = ShareQueue()
+
+    public private(set) var items: [ShareItem] = []
+    public var config: IngestConfig = IngestConfig()
+    public let containerURL: URL
+
+    /// Optional custom destination override for testing.
+    public var customDestination: IngestDestination?
+
+    private var queueFileURL: URL { containerURL.appendingPathComponent("queue.json") }
+    private var configFileURL: URL { containerURL.appendingPathComponent("config.json") }
+    public var mediaDirectoryURL: URL { containerURL.appendingPathComponent("media", isDirectory: true) }
+
+    public init(containerURL: URL? = nil) {
+        if let containerURL {
+            self.containerURL = containerURL
+        } else if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: ShareConstant.appGroupID) {
+            self.containerURL = groupURL
+        } else {
+            self.containerURL = URL.documentsDirectory.appendingPathComponent("tydb-share", isDirectory: true)
+        }
+        try? FileManager.default.createDirectory(at: self.mediaDirectoryURL, withIntermediateDirectories: true)
+        reload()
+    }
+
+    public func reload() {
+        if let data = try? Data(contentsOf: configFileURL),
+           let decoded = try? JSONDecoder().decode(IngestConfig.self, from: data) {
+            config = decoded
+        }
+        if let data = try? Data(contentsOf: queueFileURL),
+           let decoded = try? JSONDecoder().decode([ShareItem].self, from: data) {
+            items = decoded
+        }
+    }
+
+    public func saveConfig(_ newConfig: IngestConfig) {
+        config = newConfig
+        if let data = try? JSONEncoder().encode(newConfig) {
+            try? data.write(to: configFileURL, options: .atomic)
+        }
+    }
+
+    private func saveQueue() {
+        if let data = try? JSONEncoder().encode(items) {
+            try? data.write(to: queueFileURL, options: .atomic)
+        }
+    }
+
+    public var pendingCount: Int {
+        items.filter { $0.status != .uploaded }.count
+    }
+
+    @discardableResult
+    public func enqueueFile(at sourceFileURL: URL, title: String? = nil, mimeType: String? = nil, sourceURL: String? = nil) throws -> ShareItem {
+        try FileManager.default.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+        let id = UUID()
+        let ext = sourceFileURL.pathExtension.isEmpty ? "bin" : sourceFileURL.pathExtension.lowercased()
+        let safeBase = (title ?? sourceFileURL.deletingPathExtension().lastPathComponent)
+            .replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+            .prefix(40)
+        let fileName = "\(id.uuidString.prefix(8))-\(safeBase.isEmpty ? "media" : String(safeBase)).\(ext)"
+        let destURL = mediaDirectoryURL.appendingPathComponent(fileName)
+
+        let accessed = sourceFileURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceFileURL.stopAccessingSecurityScopedResource() } }
+
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.copyItem(at: sourceFileURL, to: destURL)
+
+        let item = ShareItem(
+            id: id,
+            kind: .mediaFile,
+            title: title ?? sourceFileURL.lastPathComponent,
+            sourceURL: sourceURL,
+            localFileName: fileName,
+            mimeType: mimeType ?? Self.mimeType(for: ext),
+            status: .queued,
+            statusDetail: "Saved in App Group queue"
+        )
+        reload()
+        items.insert(item, at: 0)
+        saveQueue()
+        return item
+    }
+
+    @discardableResult
+    public func enqueueData(_ data: Data, fileName: String, mimeType: String? = nil, sourceURL: String? = nil) throws -> ShareItem {
+        try FileManager.default.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+        let id = UUID()
+        let storedName = "\(id.uuidString.prefix(8))-\(fileName)"
+        let destURL = mediaDirectoryURL.appendingPathComponent(storedName)
+        try data.write(to: destURL, options: .atomic)
+
+        let ext = (fileName as NSString).pathExtension
+        let item = ShareItem(
+            id: id,
+            kind: .mediaFile,
+            title: fileName,
+            sourceURL: sourceURL,
+            localFileName: storedName,
+            mimeType: mimeType ?? Self.mimeType(for: ext),
+            status: .queued,
+            statusDetail: "Saved in App Group queue"
+        )
+        reload()
+        items.insert(item, at: 0)
+        saveQueue()
+        return item
+    }
+
+    @discardableResult
+    public func enqueueURL(_ url: URL) -> ShareItem {
+        reload()
+        if let existing = items.first(where: { $0.sourceURL == url.absoluteString && $0.status != .failed }) {
+            return existing
+        }
+        let isDirect = Self.looksLikeDirectMediaURL(url)
+        let item = ShareItem(
+            kind: isDirect ? .directMediaURL : .socialLink,
+            title: url.host.map { "\($0)\(url.path)" } ?? url.absoluteString,
+            sourceURL: url.absoluteString,
+            status: .queued,
+            statusDetail: isDirect ? "Queued direct media download" : "Queued link"
+        )
+        items.insert(item, at: 0)
+        saveQueue()
+        return item
+    }
+
+    public func updateItem(_ id: UUID, status: ShareItem.Status, detail: String? = nil, localFileName: String? = nil, mimeType: String? = nil, kind: ShareItem.Kind? = nil) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].status = status
+        items[idx].statusDetail = detail
+        if let localFileName { items[idx].localFileName = localFileName }
+        if let mimeType { items[idx].mimeType = mimeType }
+        if let kind { items[idx].kind = kind }
+        saveQueue()
+    }
+
+    public func remove(id: UUID) {
+        if let item = items.first(where: { $0.id == id }), let fileName = item.localFileName {
+            try? FileManager.default.removeItem(at: mediaDirectoryURL.appendingPathComponent(fileName))
+        }
+        items.removeAll { $0.id == id }
+        saveQueue()
+    }
+
+    public func clearCompleted() {
+        for item in items where item.status == .uploaded {
+            if let fileName = item.localFileName {
+                try? FileManager.default.removeItem(at: mediaDirectoryURL.appendingPathComponent(fileName))
+            }
+        }
+        items.removeAll { $0.status == .uploaded }
+        saveQueue()
+    }
+
+    public func processPending() async {
+        reload()
+        for item in items where item.status != .uploaded && item.status != .uploading && item.status != .downloading {
+            await processItem(id: item.id)
+        }
+    }
+
+    public func processItem(id: UUID) async {
+        reload()
+        guard var item = items.first(where: { $0.id == id }) else { return }
+
+        // Step 1: If this item has no local file yet, inspect/download if it's a direct media URL.
+        if item.localFileName == nil, let source = item.sourceURL, let url = URL(string: source) {
+            let shouldAttemptDownload = item.kind == .directMediaURL || Self.looksLikeDirectMediaURL(url)
+            if shouldAttemptDownload {
+                updateItem(id, status: .downloading, detail: "Downloading media…")
+                do {
+                    let (fileName, mime) = try await downloadMedia(from: url, itemID: id)
+                    updateItem(id, status: .queued, detail: "Downloaded to App Group", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
+                } catch {
+                    updateItem(id, status: .failed, detail: "Download failed: \(error.localizedDescription)")
+                    return
+                }
+            } else if customDestination == nil && config.validResolverURL == nil {
+                // Probe Content-Type with a lightweight HEAD request in case a bare URL serves direct media.
+                if let (fileName, mime) = try? await probeAndDownloadIfDirectMedia(from: url, itemID: id) {
+                    updateItem(id, status: .queued, detail: "Downloaded media from URL", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
+                }
+            }
+        }
+
+        reload()
+        guard let refreshed = items.first(where: { $0.id == id }) else { return }
+        item = refreshed
+
+        let localFileURL = item.localFileName.map { mediaDirectoryURL.appendingPathComponent($0) }
+
+        // Step 2: Route to pluggable destination.
+        if let customDestination {
+            updateItem(id, status: .uploading, detail: "Uploading…")
+            do {
+                try await customDestination.ingest(item: item, localFileURL: localFileURL)
+                updateItem(id, status: .uploaded, detail: "Added to tyDB")
+            } catch {
+                updateItem(id, status: .failed, detail: error.localizedDescription)
+            }
+            return
+        }
+
+        if item.localFileName != nil {
+            guard let webhookURL = config.validWebhookURL else {
+                updateItem(
+                    id,
+                    status: .waitingForDestination,
+                    detail: "File saved in App Group. Set Discord webhook URL in tyDB to upload."
+                )
+                return
+            }
+            updateItem(id, status: .uploading, detail: "Uploading to Discord webhook…")
+            do {
+                let dest = DiscordWebhookDestination(webhookURL: webhookURL)
+                try await dest.ingest(item: item, localFileURL: localFileURL)
+                updateItem(id, status: .uploaded, detail: "Uploaded to tyDB Discord channel")
+            } catch {
+                updateItem(id, status: .failed, detail: error.localizedDescription)
+            }
+            return
+        }
+
+        // Social / page link without local media bytes
+        guard let resolverURL = config.validResolverURL else {
+            updateItem(
+                id,
+                status: .needsResolver,
+                detail: "Queued in App Group — needs aipc social link resolver (yt-dlp)"
+            )
+            return
+        }
+
+        updateItem(id, status: .uploading, detail: "Sending link to resolver…")
+        do {
+            let webhookDest = config.validWebhookURL.map { DiscordWebhookDestination(webhookURL: $0) }
+            let dest = ResolverEndpointDestination(endpointURL: resolverURL, webhookDestination: webhookDest)
+            try await dest.ingest(item: item, localFileURL: nil)
+            updateItem(id, status: .uploaded, detail: "Resolved & added to tyDB")
+        } catch {
+            updateItem(id, status: .failed, detail: error.localizedDescription)
+        }
+    }
+
+    /// Hands off a pending webhook upload to a background URLSession shared across the App Group
+    /// so iOS continues the upload even if the Share Extension closes before completion.
+    public func scheduleBackgroundWebhookUploadIfPossible(for id: UUID) {
+        reload()
+        guard let item = items.first(where: { $0.id == id }),
+              item.status != .uploaded,
+              let fileName = item.localFileName,
+              let webhookURL = config.validWebhookURL else { return }
+        let localURL = mediaDirectoryURL.appendingPathComponent(fileName)
+        guard let fileData = try? Data(contentsOf: localURL), fileData.count <= 25 * 1024 * 1024 else { return }
+
+        let boundary = "Boundary-\(UUID().uuidString)"
+        let body = DiscordWebhookDestination.buildMultipartBody(
+            boundary: boundary,
+            content: item.sourceURL.map { "Shared via tyDB iOS (\($0))" } ?? "Shared via tyDB iOS",
+            fileName: fileName,
+            mimeType: item.mimeType ?? Self.mimeType(for: localURL.pathExtension),
+            fileData: fileData
+        )
+        let bodyFileURL = mediaDirectoryURL.appendingPathComponent("bg-\(id.uuidString).multipart")
+        guard (try? body.write(to: bodyFileURL, options: .atomic)) != nil else { return }
+
+        var request = URLRequest(url: webhookURL)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        let bgConfig = URLSessionConfiguration.background(withIdentifier: "com.theoschmit.estudio.tydb.bg.\(id.uuidString)")
+        bgConfig.sharedContainerIdentifier = ShareConstant.appGroupID
+        bgConfig.isDiscretionary = false
+        let session = URLSession(configuration: bgConfig)
+        let task = session.uploadTask(with: request, fromFile: bodyFileURL)
+        task.resume()
+    }
+
+    private func downloadMedia(from url: URL, itemID: UUID) async throws -> (String, String) {
+        let (data, resp) = try await URLSession.shared.data(from: url)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw IngestError.httpError(http.statusCode, "Download failed")
+        }
+        let ext = Self.fileExtension(for: url, mimeType: resp.mimeType)
+        let mime = resp.mimeType ?? Self.mimeType(for: ext)
+        let fileName = "\(itemID.uuidString.prefix(8))-download.\(ext)"
+        let destURL = mediaDirectoryURL.appendingPathComponent(fileName)
+        try data.write(to: destURL, options: .atomic)
+        return (fileName, mime)
+    }
+
+    private func probeAndDownloadIfDirectMedia(from url: URL, itemID: UUID) async throws -> (String, String)? {
+        var headReq = URLRequest(url: url, timeoutInterval: 8)
+        headReq.httpMethod = "HEAD"
+        let (_, resp) = try await URLSession.shared.data(for: headReq)
+        guard let mime = resp.mimeType?.lowercased(),
+              mime.hasPrefix("image/") || mime.hasPrefix("video/") || mime.hasPrefix("audio/") else {
+            return nil
+        }
+        return try await downloadMedia(from: url, itemID: itemID)
+    }
+
+    // MARK: - Helpers
+
+    public nonisolated static let directMediaExtensions: Set<String> = [
+        "mp4", "mov", "m4v", "webm", "gif", "jpg", "jpeg", "png", "webp", "heic", "mp3", "m4a", "wav"
+    ]
+
+    public nonisolated static func looksLikeDirectMediaURL(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if directMediaExtensions.contains(ext) { return true }
+        if let host = url.host?.lowercased(),
+           host.contains("cdn.discordapp.com") || host.contains("media.discordapp.net") || host.contains("i.redd.it") || host.contains("pbs.twimg.com") || host.contains("video.twimg.com") {
+            return true
+        }
+        return false
+    }
+
+    public nonisolated static func fileExtension(for url: URL, mimeType: String?) -> String {
+        let pathExt = url.pathExtension.lowercased()
+        if directMediaExtensions.contains(pathExt) { return pathExt }
+        if let mimeType = mimeType?.lowercased() {
+            if mimeType.contains("mp4") { return "mp4" }
+            if mimeType.contains("quicktime") { return "mov" }
+            if mimeType.contains("webm") { return "webm" }
+            if mimeType.contains("gif") { return "gif" }
+            if mimeType.contains("png") { return "png" }
+            if mimeType.contains("webp") { return "webp" }
+            if mimeType.contains("jpeg") || mimeType.contains("jpg") { return "jpg" }
+            if mimeType.contains("mpeg") || mimeType.contains("mp3") { return "mp3" }
+        }
+        return "mp4"
+    }
+
+    public nonisolated static func mimeType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "webm": return "video/webm"
+        case "gif": return "image/gif"
+        case "png": return "image/png"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        default: return "application/octet-stream"
+        }
+    }
+}

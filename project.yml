@@ -15,11 +15,14 @@ targets:
     type: application
     platform: iOS
     sources: [Sources, Resources]
+    dependencies:
+      - target: tyDBShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
     info:
       path: Info.plist
       properties:
@@ -30,10 +33,40 @@ targets:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+  tyDBShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension
+      - Sources/ShareQueue.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.share
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Config/Share.entitlements
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: "tyDB"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 10
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
   tyDBUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources:
+      - UITests
+      - Sources/ShareQueue.swift
     dependencies:
       - target: tyDB
     settings:
@@ -46,6 +79,7 @@ schemes:
     build:
       targets:
         tyDB: all
+        tyDBShare: all
         tyDBUITests: [test]
     test:
       targets: [tyDBUITests]

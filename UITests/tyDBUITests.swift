@@ -1,12 +1,79 @@
 import XCTest
 
+private final class MockDestination: IngestDestination, @unchecked Sendable {
+    var ingestedIDs: [UUID] = []
+    func ingest(item: ShareItem, localFileURL: URL?) async throws {
+        ingestedIDs.append(item.id)
+    }
+}
+
 /// Drives the wrapper against the live site. Screenshots go to /tmp/tydb-shots for review.
 final class tyDBUITests: XCTestCase {
-    override func setUp() { continueAfterFailure = false }
+    override func setUp() {
+        continueAfterFailure = false
+        try? FileManager.default.createDirectory(atPath: "/tmp/tydb-shots", withIntermediateDirectories: true)
+    }
 
     func shot(_ name: String) {
         try? XCUIScreen.main.screenshot().pngRepresentation
             .write(to: URL(fileURLWithPath: "/tmp/tydb-shots/\(name).png"))
+    }
+
+    @MainActor
+    func testShareQueueAndDestinationLogic() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("tydb-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let queue = ShareQueue(containerURL: tempDir)
+
+        // 1. Enqueue local media file without webhook -> waitingForDestination
+        let mediaItem = try queue.enqueueData(Data("fake-mp4".utf8), fileName: "clip.mp4", mimeType: "video/mp4")
+        await queue.processItem(id: mediaItem.id)
+        XCTAssertEqual(queue.items.first(where: { $0.id == mediaItem.id })?.status, .waitingForDestination)
+
+        // 2. Enqueue social page link without resolver -> needsResolver
+        let socialItem = queue.enqueueURL(URL(string: "https://www.instagram.com/reel/ABC123/")!)
+        XCTAssertEqual(socialItem.kind, .socialLink)
+        await queue.processItem(id: socialItem.id)
+        XCTAssertEqual(queue.items.first(where: { $0.id == socialItem.id })?.status, .needsResolver)
+
+        // 3. Direct media URL classification + multipart body check
+        XCTAssertTrue(ShareQueue.looksLikeDirectMediaURL(URL(string: "https://cdn.discordapp.com/attachments/1/2/funny.mp4")!))
+        let body = DiscordWebhookDestination.buildMultipartBody(
+            boundary: "testB",
+            content: "Shared via tyDB iOS",
+            fileName: "clip.mp4",
+            mimeType: "video/mp4",
+            fileData: Data("abc".utf8)
+        )
+        let bodyString = String(data: body, encoding: .utf8) ?? ""
+        XCTAssertTrue(bodyString.contains("name=\"files[0]\"; filename=\"clip.mp4\""))
+
+        // 4. Pluggable destination uploads pending items
+        let mock = MockDestination()
+        queue.customDestination = mock
+        await queue.processPending()
+        XCTAssertEqual(mock.ingestedIDs.count, 2)
+        XCTAssertTrue(queue.items.allSatisfy { $0.status == .uploaded })
+    }
+
+    func testShareQueueUI() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueue"]
+        app.launch()
+
+        let queueBtn = app.buttons["shareQueueButton"]
+        XCTAssertTrue(queueBtn.waitForExistence(timeout: 15))
+        queueBtn.tap()
+
+        XCTAssertTrue(app.navigationBars["Share Queue"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["meme-clip.mp4"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Waiting for destination"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Needs link resolver"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["webhookURLField"].exists)
+        XCTAssertTrue(app.textFields["resolverURLField"].exists)
+        shot("7-share-queue")
+
+        app.buttons["closeQueueButton"].tap()
     }
 
     func testFeedNavigation() {

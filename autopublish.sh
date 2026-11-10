@@ -16,7 +16,7 @@ emulate -L zsh
 setopt pipe_fail
 E=$HOME/estudio; APP=${0:A:h}; S=$APP/.autopublish; LOG=$E/run/logs/tydb-autopublish.log
 BUNDLE=com.theoschmit.estudio.tydb; EXTERNAL=Friends
-WRAPPER=(Sources Resources project.yml Info.plist)   # what goes into the app; tests, docs and this script don't
+WRAPPER=(Sources ShareExtension Config Resources project.yml Info.plist)   # what goes into the app; tests, docs and this script don't
 dry=0; [[ $1 == --dry-run ]] && dry=1
 mkdir -p $S $E/run/logs
 log() { local l="$(date -Iseconds) $*"; print -r -- $l >> $LOG; [[ -t 1 ]] && print -r -- $l }
@@ -33,7 +33,7 @@ fi
 print $$ > $S/lock/pid
 trap 'rm -rf $S/lock; [[ -n $tmp ]] && rm -rf $tmp' EXIT
 
-git -C $APP fetch -q origin main || fail "git fetch of theo-schmit/tydb failed"
+git -C $APP fetch -q origin main || { sleep 3; git -C $APP fetch -q origin main; } || { log "skip: git fetch of theo-schmit/tydb failed"; exit 0 }
 sha=$(git -C $APP rev-parse origin/main)
 last=$(cat $S/last-sha 2>/dev/null); failed=$(cat $S/failed-sha 2>/dev/null)
 [[ -n $last ]] || fail "no .autopublish/last-sha: set it to the commit of the newest TestFlight build"
