@@ -1,9 +1,11 @@
 import Foundation
 import Observation
+import Security
 import UniformTypeIdentifiers
 
 public enum ShareConstant {
     public static let appGroupID = "group.com.theoschmit.estudio.tydb"
+    public static let keychainService = "com.theoschmit.estudio.tydb.sharequeue"
 }
 
 public struct IngestConfig: Codable, Sendable, Equatable {
@@ -225,6 +227,7 @@ public final class ShareQueue {
     public private(set) var items: [ShareItem] = []
     public var config: IngestConfig = IngestConfig()
     public let containerURL: URL
+    private let useSharedKeychain: Bool
 
     /// Optional custom destination override for testing.
     public var customDestination: IngestDestination?
@@ -236,37 +239,77 @@ public final class ShareQueue {
     public init(containerURL: URL? = nil) {
         if let containerURL {
             self.containerURL = containerURL
+            self.useSharedKeychain = false
         } else if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: ShareConstant.appGroupID) {
             self.containerURL = groupURL
+            self.useSharedKeychain = true
         } else {
             self.containerURL = URL.documentsDirectory.appendingPathComponent("tydb-share", isDirectory: true)
+            self.useSharedKeychain = true
         }
         try? FileManager.default.createDirectory(at: self.mediaDirectoryURL, withIntermediateDirectories: true)
         reload()
     }
 
     public func reload() {
-        if let data = try? Data(contentsOf: configFileURL),
+        if let data = (try? Data(contentsOf: configFileURL)) ?? (useSharedKeychain ? Self.keychainRead(account: "config") : nil),
            let decoded = try? JSONDecoder().decode(IngestConfig.self, from: data) {
             config = decoded
         }
+        var loaded: [ShareItem] = []
         if let data = try? Data(contentsOf: queueFileURL),
            let decoded = try? JSONDecoder().decode([ShareItem].self, from: data) {
-            items = decoded
+            loaded = decoded
         }
+        if useSharedKeychain,
+           let kcData = Self.keychainRead(account: "queue"),
+           let kcItems = try? JSONDecoder().decode([ShareItem].self, from: kcData) {
+            var map = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0) })
+            for item in kcItems { map[item.id] = item }
+            loaded = map.values.sorted { $0.createdAt > $1.createdAt }
+        }
+        items = loaded
     }
 
     public func saveConfig(_ newConfig: IngestConfig) {
         config = newConfig
         if let data = try? JSONEncoder().encode(newConfig) {
             try? data.write(to: configFileURL, options: .atomic)
+            if useSharedKeychain { Self.keychainWrite(data, account: "config") }
         }
     }
 
     private func saveQueue() {
         if let data = try? JSONEncoder().encode(items) {
             try? data.write(to: queueFileURL, options: .atomic)
+            if useSharedKeychain { Self.keychainWrite(data, account: "queue") }
         }
+    }
+
+    private static func keychainWrite(_ data: Data, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: ShareConstant.keychainService,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private static func keychainRead(account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: ShareConstant.keychainService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var ref: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &ref)
+        return status == errSecSuccess ? (ref as? Data) : nil
     }
 
     public var pendingCount: Int {
@@ -291,6 +334,9 @@ public final class ShareQueue {
             try FileManager.default.removeItem(at: destURL)
         }
         try FileManager.default.copyItem(at: sourceFileURL, to: destURL)
+        if useSharedKeychain, let data = try? Data(contentsOf: destURL), data.count <= 2 * 1024 * 1024 {
+            Self.keychainWrite(data, account: "file-\(fileName)")
+        }
 
         let item = ShareItem(
             id: id,
@@ -300,9 +346,10 @@ public final class ShareQueue {
             localFileName: fileName,
             mimeType: mimeType ?? Self.mimeType(for: ext),
             status: .queued,
-            statusDetail: "Saved in App Group queue"
+            statusDetail: "Saved in shared queue"
         )
         reload()
+        items.removeAll { $0.id == id }
         items.insert(item, at: 0)
         saveQueue()
         return item
@@ -315,6 +362,9 @@ public final class ShareQueue {
         let storedName = "\(id.uuidString.prefix(8))-\(fileName)"
         let destURL = mediaDirectoryURL.appendingPathComponent(storedName)
         try data.write(to: destURL, options: .atomic)
+        if useSharedKeychain, data.count <= 2 * 1024 * 1024 {
+            Self.keychainWrite(data, account: "file-\(storedName)")
+        }
 
         let ext = (fileName as NSString).pathExtension
         let item = ShareItem(
@@ -325,9 +375,10 @@ public final class ShareQueue {
             localFileName: storedName,
             mimeType: mimeType ?? Self.mimeType(for: ext),
             status: .queued,
-            statusDetail: "Saved in App Group queue"
+            statusDetail: "Saved in shared queue"
         )
         reload()
+        items.removeAll { $0.id == id }
         items.insert(item, at: 0)
         saveQueue()
         return item
@@ -398,7 +449,7 @@ public final class ShareQueue {
                 updateItem(id, status: .downloading, detail: "Downloading media…")
                 do {
                     let (fileName, mime) = try await downloadMedia(from: url, itemID: id)
-                    updateItem(id, status: .queued, detail: "Downloaded to App Group", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
+                    updateItem(id, status: .queued, detail: "Downloaded to shared queue", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
                 } catch {
                     updateItem(id, status: .failed, detail: "Download failed: \(error.localizedDescription)")
                     return
@@ -415,7 +466,12 @@ public final class ShareQueue {
         guard let refreshed = items.first(where: { $0.id == id }) else { return }
         item = refreshed
 
-        let localFileURL = item.localFileName.map { mediaDirectoryURL.appendingPathComponent($0) }
+        var localFileURL = item.localFileName.map { mediaDirectoryURL.appendingPathComponent($0) }
+        if let fileName = item.localFileName, let url = localFileURL, !FileManager.default.fileExists(atPath: url.path),
+           useSharedKeychain, let kcData = Self.keychainRead(account: "file-\(fileName)") {
+            try? kcData.write(to: url, options: .atomic)
+            localFileURL = url
+        }
 
         // Step 2: Route to pluggable destination.
         if let customDestination {
@@ -497,7 +553,9 @@ public final class ShareQueue {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
         let bgConfig = URLSessionConfiguration.background(withIdentifier: "com.theoschmit.estudio.tydb.bg.\(id.uuidString)")
-        bgConfig.sharedContainerIdentifier = ShareConstant.appGroupID
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: ShareConstant.appGroupID) != nil {
+            bgConfig.sharedContainerIdentifier = ShareConstant.appGroupID
+        }
         bgConfig.isDiscretionary = false
         let session = URLSession(configuration: bgConfig)
         let task = session.uploadTask(with: request, fromFile: bodyFileURL)
@@ -514,6 +572,9 @@ public final class ShareQueue {
         let fileName = "\(itemID.uuidString.prefix(8))-download.\(ext)"
         let destURL = mediaDirectoryURL.appendingPathComponent(fileName)
         try data.write(to: destURL, options: .atomic)
+        if useSharedKeychain, data.count <= 2 * 1024 * 1024 {
+            Self.keychainWrite(data, account: "file-\(fileName)")
+        }
         return (fileName, mime)
     }
 

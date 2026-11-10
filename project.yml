@@ -23,6 +23,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/App-Simulator.entitlements
     info:
       path: Info.plist
       properties:
@@ -44,6 +45,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.share
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: Config/Share.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/Share-Simulator.entitlements
     info:
       path: ShareExtension/Info.plist
       properties:

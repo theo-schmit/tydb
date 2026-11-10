@@ -1,3 +1,0 @@
-// Committed. Pulls in the git-ignored Secrets.xcconfig if present.
-// Without it the app builds fine and uses the in-app App Group configuration.
-#include? "Secrets.xcconfig"
