@@ -17,6 +17,7 @@ targets:
     sources: [Sources, Resources]
     dependencies:
       - target: tyDBShare
+      - target: tyDBLive
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb
@@ -34,6 +35,19 @@ targets:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
+        NSPhotoLibraryAddUsageDescription: "tyDB saves the memes you download to your Photos library."
+  tyDBLive:
+    type: app-extension
+    platform: iOS
+    sources:
+      - LiveActivity
+      - Sources/DownloadActivity.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.live
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: LiveActivity/Info.plist
   tyDBShare:
     type: app-extension
     platform: iOS
@@ -82,6 +96,7 @@ schemes:
       targets:
         tyDB: all
         tyDBShare: all
+        tyDBLive: all
         tyDBUITests: [test]
     test:
       targets: [tyDBUITests]

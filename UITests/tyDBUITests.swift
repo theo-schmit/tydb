@@ -56,6 +56,16 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(queue.items.allSatisfy { $0.status == .uploaded })
     }
 
+    func testSaveOverlayStacksAndShowsProgress() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-tydbDemoSave", "stack"]
+        app.launch()
+        let rows = app.descendants(matching: .any).matching(identifier: "saveRow")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(rows.count, 4)
+        XCTAssertTrue(app.staticTexts["64%"].exists)
+    }
+
     func testShareQueueUI() {
         let app = XCUIApplication()
         app.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueue"]
@@ -116,18 +126,20 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Can't reach tyDB"].waitForExistence(timeout: 20))
     }
 
-    /// The feed's download link is `target=_blank` to the media CDN, a host the app doesn't keep.
-    func testExternalLinkOpensSafari() {
-        let app = XCUIApplication(); app.launch()
+    /// The feed's download link used to open the CDN in Safari; it now becomes a native Save row.
+    func testDownloadLinkStartsNativeSave() {
+        let app = XCUIApplication(); app.launchArguments = ["-tydbSaveLinger", "60"]; app.launch()
         let latest = app.webViews.switches["Latest"].firstMatch
         XCTAssertTrue(latest.waitForExistence(timeout: 30))
         latest.tap()
         let download = app.webViews.links.matching(NSPredicate(format: "label CONTAINS[c] 'download'")).firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 20), "no download link in the feed")
         download.tap()
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "external link stayed in the app")
-        sleep(3)
-        shot("5-external-safari")
+        sleep(3); shot("5-after-tap")
+        try? app.debugDescription.write(toFile: "/tmp/tydb-shots/save-tree.txt", atomically: true, encoding: .utf8)
+        let row = app.descendants(matching: .any).matching(identifier: "saveRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "Save did not start a native download")
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").state == .runningForeground)
+        shot("5-save-download")
     }
 }

@@ -16,7 +16,7 @@ emulate -L zsh
 setopt pipe_fail
 E=$HOME/estudio; APP=${0:A:h}; S=$APP/.autopublish; LOG=$E/run/logs/tydb-autopublish.log
 BUNDLE=com.theoschmit.estudio.tydb; EXTERNAL=Friends
-WRAPPER=(Sources ShareExtension Config Resources project.yml Info.plist)   # what goes into the app; tests, docs and this script don't
+WRAPPER=(Sources ShareExtension LiveActivity Config Resources project.yml Info.plist)   # what goes into the app; tests, docs and this script don't
 dry=0; [[ $1 == --dry-run ]] && dry=1
 mkdir -p $S $E/run/logs
 log() { local l="$(date -Iseconds) $*"; print -r -- $l >> $LOG; [[ -t 1 ]] && print -r -- $l }

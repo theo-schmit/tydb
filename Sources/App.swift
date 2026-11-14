@@ -12,12 +12,24 @@ let home = site
 /// Hosts that stay inside the app. Everything else opens in Safari or its own app.
 let inAppHosts: Set<String> = [site.host()!, home.host()!]
 
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    /// The system relaunches us to deliver Save downloads that finished while suspended.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        SaveManager.backgroundCompletion = completionHandler
+    }
+}
+
 @main
 struct tyDBApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "-tydbDemoSave"), i + 1 < CommandLine.arguments.count {
+            SaveManager.shared.loadDemo(CommandLine.arguments[i + 1])
+        }
         if CommandLine.arguments.contains("-tydbSeedShareQueue") {
             let q = ShareQueue.shared
             q.saveConfig(IngestConfig())
@@ -60,6 +72,7 @@ struct WebScreen: View {
             } else if !model.loadedOnce {
                 ProgressView().tint(.white)
             }
+            SaveOverlay().frame(maxHeight: .infinity, alignment: .top).zIndex(2)
             #if DEBUG
             Text("\(model.reloads)").font(.system(size: 2)).foregroundStyle(.black).accessibilityIdentifier("reloads")
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -87,7 +100,7 @@ struct WebScreen: View {
             .padding(.trailing, 16)
             .padding(.bottom, 28)
         }
-        .sheet(isPresented: $showShareQueue) {
+                .sheet(isPresented: $showShareQueue) {
             ShareQueueSheet()
         }
     }
@@ -246,6 +259,10 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
+        if SaveBridge.isSaveURL(url) {   // a Save link that navigated instead of clicking: download natively
+            SaveManager.shared.enqueue(url: url, fileName: nil, hint: nil)
+            return decisionHandler(.cancel)
+        }
         let isWeb = url.scheme == "https" || url.scheme == "http"
         // Subframes (embeds) load wherever they like; only top-level navigations leave the app.
         if isWeb, action.targetFrame?.isMainFrame == false {
@@ -265,7 +282,8 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url {
-            if let host = url.host(), inAppHosts.contains(host) { webView.load(action.request) }
+            if SaveBridge.isSaveURL(url) { SaveManager.shared.enqueue(url: url, fileName: nil, hint: nil) }
+            else if let host = url.host(), inAppHosts.contains(host) { webView.load(action.request) }
             else { UIApplication.shared.open(url) }
         }
         return nil
@@ -305,6 +323,9 @@ struct WebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.allowsPictureInPictureMediaPlayback = true
         config.applicationNameForUserAgent = "tyDB-iOS/1"
+
+        config.userContentController.addUserScript(SaveBridge.makeScript())
+        config.userContentController.add(SaveMessageHandler(), name: SaveBridge.handlerName)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = model
