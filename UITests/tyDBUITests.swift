@@ -25,10 +25,8 @@ final class tyDBUITests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let queue = ShareQueue(containerURL: tempDir)
 
-        // 1. Enqueue local media file without webhook -> waitingForDestination
-        let mediaItem = try queue.enqueueData(Data("fake-mp4".utf8), fileName: "clip.mp4", mimeType: "video/mp4")
-        await queue.processItem(id: mediaItem.id)
-        XCTAssertEqual(queue.items.first(where: { $0.id == mediaItem.id })?.status, .waitingForDestination)
+        _ = try queue.enqueueData(Data("fake-mp4".utf8), fileName: "clip.mp4", mimeType: "video/mp4")
+        XCTAssertNotNil(IngestConfig().validWebhookURL, "webhook not baked in")
 
         // 2. Enqueue social page link without resolver -> needsResolver
         let socialItem = queue.enqueueURL(URL(string: "https://www.instagram.com/reel/ABC123/")!)
@@ -76,10 +74,8 @@ final class tyDBUITests: XCTestCase {
         queueBtn.tap()
 
         XCTAssertTrue(app.navigationBars["Share Queue"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["meme-clip.mp4"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Waiting for destination"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Needs link resolver"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.textFields["webhookURLField"].exists)
+                XCTAssertTrue(app.staticTexts["Needs link resolver"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["webhookURLField"].exists)
         XCTAssertTrue(app.textFields["resolverURLField"].exists)
         shot("7-share-queue")
 

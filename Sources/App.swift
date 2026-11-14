@@ -34,7 +34,6 @@ struct tyDBApp: App {
             let q = ShareQueue.shared
             q.saveConfig(IngestConfig())
             for item in q.items { q.remove(id: item.id) }
-            _ = try? q.enqueueData(Data("demo-video".utf8), fileName: "meme-clip.mp4", mimeType: "video/mp4")
             _ = q.enqueueURL(URL(string: "https://www.tiktok.com/@creator/video/123456789")!)
         }
         #endif
@@ -108,7 +107,6 @@ struct WebScreen: View {
 
 struct ShareQueueSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var webhookURL: String = ShareQueue.shared.config.discordWebhookURL
     @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
     private var queue = ShareQueue.shared
 
@@ -164,25 +162,20 @@ struct ShareQueueSheet: View {
                 }
 
                 Section {
-                    TextField("Discord Webhook URL (watched channel)", text: $webhookURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .accessibilityIdentifier("webhookURLField")
                     TextField("Social Link Resolver URL (optional aipc)", text: $resolverURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .accessibilityIdentifier("resolverURLField")
-                    Button("Save & Process Queue") {
-                        queue.saveConfig(IngestConfig(discordWebhookURL: webhookURL, resolverEndpointURL: resolverURL))
+                    Button("Save & Retry Queue") {
+                        queue.saveConfig(IngestConfig(resolverEndpointURL: resolverURL))
                         Task { await queue.processPending() }
                     }
                     .accessibilityIdentifier("saveDestinationButton")
                 } header: {
-                    Text("Ingest Destination")
+                    Text("Link Resolver")
                 } footer: {
-                    Text("Media files and direct media URLs upload to the watched Discord channel webhook. Social page links (TikTok, X, Instagram, Reddit) stay queued until an aipc link resolver is set.")
+                    Text("Media files and direct media URLs upload to tyDB automatically. Social page links (TikTok, X, Instagram, Reddit) stay queued until an aipc link resolver is set.")
                 }
 
                 if queue.items.contains(where: { $0.status == .uploaded }) {

@@ -62,6 +62,7 @@ fi
 # Build exactly that commit, not whatever is in the working tree.
 tmp=$(mktemp -d /tmp/tydb-publish.XXXXXX)
 git -C $APP archive $sha | tar -x -C $tmp || fail "could not export ${sha[1,7]}"
+$tmp/scripts/gen-secrets.sh $tmp/Sources >/dev/null || fail "could not bake the Discord webhook (scripts/gen-secrets.sh); build not started"   # gitignored, so not in the archive
 log "wrapper changed (${changed[*]}): shipping ${sha[1,7]}"
 print $sha > $S/failed-sha   # until the upload succeeds: a broken commit is tried once, not every 5 min
 out=$(estudio ship $tmp 2>&1); rc=$?

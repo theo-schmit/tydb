@@ -18,8 +18,12 @@ public struct IngestConfig: Codable, Sendable, Equatable {
     }
 
     public var validWebhookURL: URL? {
-        guard !discordWebhookURL.isEmpty, let url = URL(string: discordWebhookURL),
-              url.scheme == "https" || url.scheme == "http" else { return nil }
+        // The webhook is baked in at build time (Secrets.generated.swift); stored values are ignored outside DEBUG.
+        var raw = BakedSecrets.discordWebhookURL
+        #if DEBUG
+        if !discordWebhookURL.isEmpty { raw = discordWebhookURL }
+        #endif
+        guard let url = URL(string: raw), url.scheme == "https" else { return nil }
         return url
     }
 
@@ -490,7 +494,7 @@ public final class ShareQueue {
                 updateItem(
                     id,
                     status: .waitingForDestination,
-                    detail: "File saved in App Group. Set Discord webhook URL in tyDB to upload."
+                    detail: "File saved in App Group; no ingest destination."
                 )
                 return
             }
