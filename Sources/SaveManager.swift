@@ -305,6 +305,13 @@ enum VideoScrubBridge {
         var probe = document.createElement('span');
         probe.id = 'tydb-video-probe';
         probe.style.cssText = 'position:fixed;bottom:0;left:0;font-size:2px;color:#000;pointer-events:none;z-index:9999';
+        var events = [];
+        ['seeking', 'seeked'].forEach(function (ev) {
+          document.addEventListener(ev, function (e) {
+            var t = e.target;
+            events.push(ev + '@' + (t && t.currentTime ? t.currentTime.toFixed(1) : '0'));
+          }, true);
+        });
         document.addEventListener('timeupdate', function (e) {
           var v = e.target;
           if (!v || v.tagName !== 'VIDEO') return;
@@ -314,19 +321,13 @@ enum VideoScrubBridge {
           if (v.dataset.tydbIdx !== idx) {
             v.dataset.tydbIdx = idx;
             delete v.dataset.tydbFirstTime;
-            delete v.dataset.tydbScrubbed;
           }
           if (v.dataset.tydbFirstTime === undefined && v.currentTime > 0) {
             v.dataset.tydbFirstTime = v.currentTime.toFixed(2);
           }
-          if (v.controls && !v.dataset.tydbScrubbed && v.currentTime > 1.0) {
-            v.dataset.tydbScrubbed = '1';
-            var nativeSet = desc && desc.set;
-            if (nativeSet) nativeSet.call(v, 0.25);
-            v.dataset.tydbAfterScrub = v.currentTime.toFixed(2);
-          }
           if (!probe.isConnected && document.body) document.body.appendChild(probe);
-          probe.textContent = 'videoStart=' + (v.dataset.tydbFirstTime || '0.00') + '|idx=' + idx + '|t=' + v.currentTime.toFixed(2) + '|scrub=' + (v.dataset.tydbAfterScrub || 'none');
+          var lane = document.documentElement.dataset.lane || 'none';
+          probe.textContent = 'videoStart=' + (v.dataset.tydbFirstTime || '0.00') + '|idx=' + idx + '|t=' + v.currentTime.toFixed(2) + '|controls=' + v.controls + '|lane=' + lane + '|ev=' + events.slice(-6).join(',');
         }, true);
         """
         #else
@@ -373,6 +374,36 @@ enum VideoScrubBridge {
             }
             return p;
           };
+          var touchStartY = 0, touchStartX = 0, touchBottomBand = false;
+          document.addEventListener('touchstart', function (e) {
+            var t = e.target;
+            var v = t && t.tagName === 'VIDEO' ? t : (t && t.closest && t.closest('video'));
+            if (v && v.controls && e.touches && e.touches.length === 1) {
+              var rect = v.getBoundingClientRect();
+              touchStartX = e.touches[0].clientX;
+              touchStartY = e.touches[0].clientY;
+              touchBottomBand = touchStartY >= rect.bottom - 72;
+              if (touchBottomBand) e.stopPropagation();
+            } else {
+              touchBottomBand = false;
+            }
+          }, true);
+          ['touchmove', 'touchend', 'touchcancel'].forEach(function (ev) {
+            document.addEventListener(ev, function (e) {
+              var t = e.target;
+              var v = t && t.tagName === 'VIDEO' ? t : (t && t.closest && t.closest('video'));
+              if (!v || !v.controls) return;
+              if (touchBottomBand) {
+                e.stopPropagation();
+                return;
+              }
+              if (ev === 'touchmove' && e.touches && e.touches.length === 1) {
+                var dx = Math.abs(e.touches[0].clientX - touchStartX);
+                var dy = Math.abs(e.touches[0].clientY - touchStartY);
+                if (dx > dy) e.stopPropagation();
+              }
+            }, true);
+          });
           \(debugAttr)
         })();
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true)

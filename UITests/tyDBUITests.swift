@@ -153,15 +153,23 @@ final class tyDBUITests: XCTestCase {
         let firstVal = Double(firstLabel.components(separatedBy: "|").first?.replacingOccurrences(of: "videoStart=", with: "") ?? "99") ?? 99
         XCTAssertLessThan(firstVal, 1.5, "first video jumped ahead on start: \(firstLabel)")
 
-        // Tap video to attach native controls and trigger a scrub to 0.25s; wait >2s to verify the 2s interval does not yank it back.
+        // Tap video to attach native controls, then drag the scrub bar horizontally.
         let web = app.webViews.firstMatch
         web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        sleep(1)
+        shot("9a-controls-shown")
+        // Drag the scrub bar (near bottom of video at y=535 -> dy=0.612) left to the start of the track (dx=0.55 -> dx=0.16)
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.612))
+            .press(forDuration: 0.15, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.612)),
+                   withVelocity: .slow, thenHoldForDuration: 0.2)
         sleep(3)
-        shot("9-video-after-scrub")
+        shot("9b-after-scrub-drag")
         let scrubLabel = probe.label
-        XCTAssertTrue(scrubLabel.contains("scrub=0.25"), "scrub did not land at 0.25s: \(scrubLabel)")
+        try? scrubLabel.write(toFile: "/tmp/tydb-shots/scrub-probe.txt", atomically: true, encoding: .utf8)
+        XCTAssertTrue(scrubLabel.contains("seeked@"), "scrub drag did not seek video: \(scrubLabel)")
+        XCTAssertTrue(scrubLabel.contains("lane=none"), "scrub drag triggered lane branch: \(scrubLabel)")
         let tAfterScrub = Double(scrubLabel.components(separatedBy: "|").first(where: { $0.hasPrefix("t=") })?.replacingOccurrences(of: "t=", with: "") ?? "99") ?? 99
-        XCTAssertLessThan(tAfterScrub, 4.0, "video was yanked to end after scrub: \(scrubLabel)")
+        XCTAssertLessThan(tAfterScrub, 4.0, "video was yanked back after scrub: \(scrubLabel)")
 
         // Swipe up to scroll to the next video in the feed and verify it also starts at the beginning.
         web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
