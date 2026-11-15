@@ -295,6 +295,90 @@ final class SaveMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Neutralises the feed's wall-clock `videoPosition` sync (commit 1e4dfc7) when an older web bundle
+/// is still cached or deployed: feed `<video>` elements inside `[data-index]` only accept programmatic
+/// rewinds to `0`, while native scrubber drags and the 3D gallery's detached `<video>` textures are untouched.
+enum VideoScrubBridge {
+    @MainActor static func makeScript() -> WKUserScript {
+        #if DEBUG
+        let debugAttr = """
+        var probe = document.createElement('span');
+        probe.id = 'tydb-video-probe';
+        probe.style.cssText = 'position:fixed;bottom:0;left:0;font-size:2px;color:#000;pointer-events:none;z-index:9999';
+        document.addEventListener('timeupdate', function (e) {
+          var v = e.target;
+          if (!v || v.tagName !== 'VIDEO') return;
+          var sec = v.closest && v.closest('[data-index]');
+          if (!sec || sec.hasAttribute('inert')) return;
+          var idx = sec.getAttribute('data-index') || '0';
+          if (v.dataset.tydbIdx !== idx) {
+            v.dataset.tydbIdx = idx;
+            delete v.dataset.tydbFirstTime;
+            delete v.dataset.tydbScrubbed;
+          }
+          if (v.dataset.tydbFirstTime === undefined && v.currentTime > 0) {
+            v.dataset.tydbFirstTime = v.currentTime.toFixed(2);
+          }
+          if (v.controls && !v.dataset.tydbScrubbed && v.currentTime > 1.0) {
+            v.dataset.tydbScrubbed = '1';
+            var nativeSet = desc && desc.set;
+            if (nativeSet) nativeSet.call(v, 0.25);
+            v.dataset.tydbAfterScrub = v.currentTime.toFixed(2);
+          }
+          if (!probe.isConnected && document.body) document.body.appendChild(probe);
+          probe.textContent = 'videoStart=' + (v.dataset.tydbFirstTime || '0.00') + '|idx=' + idx + '|t=' + v.currentTime.toFixed(2) + '|scrub=' + (v.dataset.tydbAfterScrub || 'none');
+        }, true);
+        """
+        #else
+        let debugAttr = ""
+        #endif
+        return WKUserScript(source: """
+        (function () {
+          var origSetInterval = window.setInterval;
+          window.setInterval = function (fn, delay) {
+            if (delay === 2000 && typeof fn === 'function' && fn.toString().indexOf('videoPosition') !== -1) {
+              return 0;
+            }
+            return origSetInterval.apply(this, arguments);
+          };
+          var desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+          if (desc && desc.get && desc.set) {
+            Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+              configurable: true,
+              enumerable: true,
+              get: desc.get,
+              set: function (v) {
+                if (v !== 0 && this.closest && this.closest('[data-index]')) return;
+                return desc.set.call(this, v);
+              }
+            });
+          }
+          var origPlay = HTMLMediaElement.prototype.play;
+          HTMLMediaElement.prototype.play = function () {
+            var self = this;
+            var sec = self.closest && self.closest('[data-index]');
+            var wasInert = sec ? sec.hasAttribute('inert') : false;
+            var p = origPlay.apply(self, arguments);
+            if (sec && !wasInert && self.dataset.tydbActiveIdx !== sec.getAttribute('data-index')) {
+              self.dataset.tydbActiveIdx = sec.getAttribute('data-index') || '';
+              if (desc && desc.set && self.currentTime > 0.25) desc.set.call(self, 0);
+            }
+            if (wasInert && p && typeof p.then === 'function') {
+              p.then(function () {
+                if (sec.hasAttribute('inert')) {
+                  self.pause();
+                  if (desc && desc.set) desc.set.call(self, 0);
+                }
+              }, function () {});
+            }
+            return p;
+          };
+          \(debugAttr)
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+}
+
 #if DEBUG
 extension SaveManager {
     /// `-tydbDemoSave single|stack|done|fail|live`: frozen states for screenshots, no network.

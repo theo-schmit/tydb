@@ -318,6 +318,7 @@ struct WebView: UIViewRepresentable {
         config.applicationNameForUserAgent = "tyDB-iOS/1"
 
         config.userContentController.addUserScript(SaveBridge.makeScript())
+        config.userContentController.addUserScript(VideoScrubBridge.makeScript())
         config.userContentController.add(SaveMessageHandler(), name: SaveBridge.handlerName)
 
         let webView = WKWebView(frame: .zero, configuration: config)

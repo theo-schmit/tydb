@@ -138,4 +138,39 @@ final class tyDBUITests: XCTestCase {
         XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").state == .runningForeground)
         shot("5-save-download")
     }
+
+    /// Scrolling to a video starts playback at the beginning (< 1.5s) instead of jumping to a wall-clock offset,
+    /// and scrubbing is not yanked back by the 2-second sync interval.
+    func testVideoStartsFromBeginningAndScrubs() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/8330"]
+        app.launch()
+        let probe = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'videoStart='")).firstMatch
+        XCTAssertTrue(probe.waitForExistence(timeout: 25), "video probe did not appear")
+        sleep(2)
+        shot("8-video-start")
+        let firstLabel = probe.label
+        let firstVal = Double(firstLabel.components(separatedBy: "|").first?.replacingOccurrences(of: "videoStart=", with: "") ?? "99") ?? 99
+        XCTAssertLessThan(firstVal, 1.5, "first video jumped ahead on start: \(firstLabel)")
+
+        // Tap video to attach native controls and trigger a scrub to 0.25s; wait >2s to verify the 2s interval does not yank it back.
+        let web = app.webViews.firstMatch
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        sleep(3)
+        shot("9-video-after-scrub")
+        let scrubLabel = probe.label
+        XCTAssertTrue(scrubLabel.contains("scrub=0.25"), "scrub did not land at 0.25s: \(scrubLabel)")
+        let tAfterScrub = Double(scrubLabel.components(separatedBy: "|").first(where: { $0.hasPrefix("t=") })?.replacingOccurrences(of: "t=", with: "") ?? "99") ?? 99
+        XCTAssertLessThan(tAfterScrub, 4.0, "video was yanked to end after scrub: \(scrubLabel)")
+
+        // Swipe up to scroll to the next video in the feed and verify it also starts at the beginning.
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+        sleep(3)
+        shot("10-second-video-start")
+        let nextLabel = probe.label
+        XCTAssertTrue(nextLabel.contains("idx=1"), "did not scroll to second video: \(nextLabel)")
+        let nextVal = Double(nextLabel.components(separatedBy: "|").first?.replacingOccurrences(of: "videoStart=", with: "") ?? "99") ?? 99
+        XCTAssertLessThan(nextVal, 1.5, "scrolled-to video jumped ahead on start: \(nextLabel)")
+    }
 }
