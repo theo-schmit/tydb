@@ -23,8 +23,11 @@ public struct IngestConfig: Codable, Sendable, Equatable {
         #if DEBUG
         if !discordWebhookURL.isEmpty { raw = discordWebhookURL }
         #endif
-        guard let url = URL(string: raw), url.scheme == "https" else { return nil }
-        return url
+        guard let url = URL(string: raw) else { return nil }
+        #if DEBUG
+        if url.scheme == "http", url.host == "127.0.0.1" { return url }   // local mock endpoint for simulator tests
+        #endif
+        return url.scheme == "https" ? url : nil
     }
 
     public var validResolverURL: URL? {
