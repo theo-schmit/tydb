@@ -32,3 +32,11 @@ Updated: 2026-11-09
 ## Remaining Theo / Marco Inputs
 1. **Discord Webhook URL (Theo)**: Paste a Discord webhook URL for a channel watched by the tyDB bot (`/register`-ed channel) into **Share Queue -> Ingest Destination -> Discord Webhook URL** in the tyDB app. All queued media files and direct media URLs will immediately upload and ingest.
 2. **Social Page Link Resolver on aipc (Theo/Marco)**: Bare social page links (TikTok, Instagram, X, Reddit) cannot be ingested by the Discord bot directly because `server/bot.ts` ignores messages with `attachments.size === 0` and `POST /api/process_file` is neither public nor a page-link downloader. They stay queued under `Needs link resolver`; if Marco adds a `yt-dlp` resolver endpoint on aipc, paste its URL into **Social Link Resolver URL** in the app to process them.
+
+## 2026-11-22: App Group on device (blocked)
+Adding `com.apple.security.application-groups` to the device entitlements fails archiving: the automatic provisioning
+profiles ("iOS Team Provisioning Profile: ...tydb" and "...tydb.share") don't include group.com.theoschmit.estudio.tydb, and
+the ASC API key cannot create/assign App Groups. To do it: sign in to developer.apple.com in the estudio browser,
+Identifiers > App Groups > register `group.com.theoschmit.estudio.tydb`, then enable App Groups (with that group) on both
+App IDs `com.theoschmit.estudio.tydb` and `.tydb.share`, then re-add the entitlement (see commit aa544b2) and ship.
+Until then devices share only queue metadata (and files <= 2 MB) through the keychain group.
