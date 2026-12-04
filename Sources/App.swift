@@ -32,7 +32,7 @@ struct tyDBApp: App {
         }
         if CommandLine.arguments.contains("-tydbSeedShareQueue") {
             let q = ShareQueue.shared
-            q.saveConfig(IngestConfig())
+            q.saveConfig(IngestConfig(discordWebhookURL: "http://127.0.0.1:1/mock-webhook", resolverEndpointURL: "none"))
             for item in q.items { q.remove(id: item.id) }
             _ = q.enqueueURL(URL(string: "https://www.tiktok.com/@creator/video/123456789")!)
         }
@@ -162,7 +162,7 @@ struct ShareQueueSheet: View {
                 }
 
                 Section {
-                    TextField("Social Link Resolver URL (optional aipc)", text: $resolverURL)
+                    TextField("Custom Link Resolver URL (optional)", text: $resolverURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
@@ -175,7 +175,7 @@ struct ShareQueueSheet: View {
                 } header: {
                     Text("Link Resolver")
                 } footer: {
-                    Text("Media files and direct media URLs upload to tyDB automatically. Social page links (TikTok, X, Instagram, Reddit) stay queued until an aipc link resolver is set.")
+                    Text("Shared links resolve media automatically and fall back to posting the plain link if resolving fails. Leave blank to use the built-in resolver.")
                 }
 
                 if queue.items.contains(where: { $0.status == .uploaded }) {

@@ -11,10 +11,25 @@ public enum ShareConstant {
 public struct IngestConfig: Codable, Sendable, Equatable {
     public var discordWebhookURL: String = ""
     public var resolverEndpointURL: String = ""
+    public var resolverKey: String = ""
 
-    public init(discordWebhookURL: String = "", resolverEndpointURL: String = "") {
+    public init(discordWebhookURL: String = "", resolverEndpointURL: String = "", resolverKey: String = "") {
         self.discordWebhookURL = discordWebhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.resolverEndpointURL = resolverEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.resolverKey = resolverKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case discordWebhookURL
+        case resolverEndpointURL
+        case resolverKey
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.discordWebhookURL = try c.decodeIfPresent(String.self, forKey: .discordWebhookURL) ?? ""
+        self.resolverEndpointURL = try c.decodeIfPresent(String.self, forKey: .resolverEndpointURL) ?? ""
+        self.resolverKey = try c.decodeIfPresent(String.self, forKey: .resolverKey) ?? ""
     }
 
     public var validWebhookURL: URL? {
@@ -31,9 +46,25 @@ public struct IngestConfig: Codable, Sendable, Equatable {
     }
 
     public var validResolverURL: URL? {
-        guard !resolverEndpointURL.isEmpty, let url = URL(string: resolverEndpointURL),
+        #if DEBUG
+        if resolverEndpointURL.lowercased() == "none" { return nil }
+        #endif
+        let raw = resolverEndpointURL.isEmpty ? BakedSecrets.resolverURL : resolverEndpointURL
+        guard !raw.isEmpty, let url = URL(string: raw),
               url.scheme == "https" || url.scheme == "http" else { return nil }
         return url
+    }
+
+    public var validResolverKey: String? {
+        if !resolverKey.isEmpty { return resolverKey }
+        guard !BakedSecrets.resolverKey.isEmpty else { return nil }
+        if resolverEndpointURL.isEmpty { return BakedSecrets.resolverKey }
+        if let bakedHost = URL(string: BakedSecrets.resolverURL)?.host,
+           let customHost = URL(string: resolverEndpointURL)?.host,
+           bakedHost == customHost {
+            return BakedSecrets.resolverKey
+        }
+        return nil
     }
 }
 
@@ -127,35 +158,96 @@ public struct DiscordWebhookDestination: IngestDestination {
     public let webhookURL: URL
     public var maxBytes: Int = 25 * 1024 * 1024
 
-    public init(webhookURL: URL) {
+    public init(webhookURL: URL, maxBytes: Int = 25 * 1024 * 1024) {
         self.webhookURL = webhookURL
+        self.maxBytes = maxBytes
+    }
+
+    public static func messageContent(for item: ShareItem) -> String {
+        item.sourceURL.map { "Shared via tyDB iOS (\($0))" } ?? "Shared via tyDB iOS"
     }
 
     public func ingest(item: ShareItem, localFileURL: URL?) async throws {
         guard let localFileURL, FileManager.default.fileExists(atPath: localFileURL.path) else {
             throw IngestError.missingLocalFile
         }
-        let data = try Data(contentsOf: localFileURL)
-        if data.count > maxBytes {
-            throw IngestError.fileTooLarge(data.count)
+        let attrs = try FileManager.default.attributesOfItem(atPath: localFileURL.path)
+        let fileSize = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        if fileSize > maxBytes {
+            throw IngestError.fileTooLarge(fileSize)
         }
         let boundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: webhookURL, timeoutInterval: 60)
+        var request = URLRequest(url: webhookURL, timeoutInterval: 45)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        let body = Self.buildMultipartBody(
+        // Stream multipart body to a temp file so large videos don't blow the Share Extension memory limit.
+        let multipartURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tydb-multipart-\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: multipartURL) }
+
+        try Self.writeMultipartBody(
+            to: multipartURL,
             boundary: boundary,
-            content: item.sourceURL.map { "Shared via tyDB iOS (\($0))" } ?? "Shared via tyDB iOS",
+            content: Self.messageContent(for: item),
             fileName: localFileURL.lastPathComponent,
             mimeType: item.mimeType ?? ShareQueue.mimeType(for: localFileURL.pathExtension),
-            fileData: data
+            fileURL: localFileURL
         )
-        let (respData, resp) = try await URLSession.shared.upload(for: request, from: body)
+        let (respData, resp) = try await URLSession.shared.upload(for: request, fromFile: multipartURL)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let text = String(data: respData, encoding: .utf8) ?? ""
             throw IngestError.httpError(http.statusCode, text)
         }
+    }
+
+    /// Fallback: posts the plain link as a regular webhook message without an attachment.
+    public func postLink(item: ShareItem) async throws {
+        var request = URLRequest(url: webhookURL, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "content": Self.messageContent(for: item)
+        ])
+        let (respData, resp) = try await URLSession.shared.data(for: request)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let text = String(data: respData, encoding: .utf8) ?? ""
+            throw IngestError.httpError(http.statusCode, text)
+        }
+    }
+
+    public static func writeMultipartBody(
+        to destinationURL: URL,
+        boundary: String,
+        content: String,
+        fileName: String,
+        mimeType: String,
+        fileURL: URL
+    ) throws {
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            try FileManager.default.removeItem(at: destinationURL)
+        }
+        FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
+        let outHandle = try FileHandle(forWritingTo: destinationURL)
+        defer { try? outHandle.close() }
+        let inHandle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? inHandle.close() }
+
+        if let payloadJSON = try? JSONSerialization.data(withJSONObject: ["content": content]) {
+            try outHandle.write(contentsOf: Data("--\(boundary)\r\n".utf8))
+            try outHandle.write(contentsOf: Data("Content-Disposition: form-data; name=\"payload_json\"\r\n".utf8))
+            try outHandle.write(contentsOf: Data("Content-Type: application/json\r\n\r\n".utf8))
+            try outHandle.write(contentsOf: payloadJSON)
+            try outHandle.write(contentsOf: Data("\r\n".utf8))
+        }
+        try outHandle.write(contentsOf: Data("--\(boundary)\r\n".utf8))
+        try outHandle.write(contentsOf: Data("Content-Disposition: form-data; name=\"files[0]\"; filename=\"\(fileName)\"\r\n".utf8))
+        try outHandle.write(contentsOf: Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+
+        while let chunk = try inHandle.read(upToCount: 65_536), !chunk.isEmpty {
+            try outHandle.write(contentsOf: chunk)
+        }
+        try outHandle.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
     }
 
     public static func buildMultipartBody(
@@ -183,46 +275,103 @@ public struct DiscordWebhookDestination: IngestDestination {
     }
 }
 
-/// Sends a social page link to a configured resolver/ingest endpoint (e.g. aipc yt-dlp resolver).
+/// Sends a page link to the hosted resolver, streams the returned media to a temp file, and uploads it to the Discord webhook.
 public struct ResolverEndpointDestination: IngestDestination {
     public let endpointURL: URL
+    public let bearerToken: String?
     public let webhookDestination: DiscordWebhookDestination?
+    public var resolveTimeout: TimeInterval = 20
+    public var downloadTimeout: TimeInterval = 30
 
-    public init(endpointURL: URL, webhookDestination: DiscordWebhookDestination? = nil) {
+    public init(
+        endpointURL: URL,
+        bearerToken: String? = nil,
+        webhookDestination: DiscordWebhookDestination? = nil,
+        resolveTimeout: TimeInterval = 20,
+        downloadTimeout: TimeInterval = 30
+    ) {
         self.endpointURL = endpointURL
+        self.bearerToken = bearerToken
         self.webhookDestination = webhookDestination
+        self.resolveTimeout = resolveTimeout
+        self.downloadTimeout = downloadTimeout
     }
 
     public func ingest(item: ShareItem, localFileURL: URL?) async throws {
         guard let sourceURL = item.sourceURL else {
             throw IngestError.missingNeedsResolver("Missing URL to resolve")
         }
-        var request = URLRequest(url: endpointURL, timeoutInterval: 60)
+        var request = URLRequest(url: endpointURL, timeoutInterval: resolveTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let bearerToken, !bearerToken.isEmpty {
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "url": sourceURL,
             "file_url": sourceURL,
             "source": "ios-share"
         ])
         let (data, resp) = try await URLSession.shared.data(for: request)
-        guard let http = resp as? HTTPURLResponse else { return }
+        guard let http = resp as? HTTPURLResponse else {
+            throw IngestError.missingNeedsResolver("Invalid resolver response")
+        }
         if !(200...299).contains(http.statusCode) {
             let text = String(data: data, encoding: .utf8) ?? ""
             throw IngestError.httpError(http.statusCode, text)
         }
-        // If the resolver returned a direct media URL to forward to Discord webhook, download & forward it.
-        if let webhookDestination,
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let resolvedURLString = (json["media_url"] as? String) ?? (json["file_url"] as? String),
-           let resolvedURL = URL(string: resolvedURLString) {
-            let (fileData, fileResp) = try await URLSession.shared.data(from: resolvedURL)
-            let ext = ShareQueue.fileExtension(for: resolvedURL, mimeType: fileResp.mimeType)
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("resolved-\(item.id.uuidString).\(ext)")
-            try fileData.write(to: tempURL, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            try await webhookDestination.ingest(item: item, localFileURL: tempURL)
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let resolvedURLString = (json["media_url"] as? String) ?? (json["file_url"] as? String),
+              let resolvedURL = URL(string: resolvedURLString) else {
+            throw IngestError.missingNeedsResolver("Resolver returned no media URL")
         }
+
+        guard let webhookDestination else { return }
+
+        if let reportedSize = (json["filesize"] as? NSNumber)?.intValue, reportedSize > webhookDestination.maxBytes {
+            throw IngestError.fileTooLarge(reportedSize)
+        }
+
+        // Stream media directly to a temp file on disk to stay well within Share Extension memory limits.
+        let dlConfig = URLSessionConfiguration.ephemeral
+        dlConfig.timeoutIntervalForRequest = resolveTimeout
+        dlConfig.timeoutIntervalForResource = downloadTimeout
+        let dlSession = URLSession(configuration: dlConfig)
+        defer { dlSession.finishTasksAndInvalidate() }
+
+        let (downloadedURL, fileResp) = try await dlSession.download(from: resolvedURL)
+        defer { try? FileManager.default.removeItem(at: downloadedURL) }
+
+        if let fileHTTP = fileResp as? HTTPURLResponse, !(200...299).contains(fileHTTP.statusCode) {
+            throw IngestError.httpError(fileHTTP.statusCode, "Media download failed")
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: downloadedURL.path)
+        let actualSize = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        if actualSize == 0 {
+            throw IngestError.missingNeedsResolver("Downloaded media was empty")
+        }
+        if actualSize > webhookDestination.maxBytes {
+            throw IngestError.fileTooLarge(actualSize)
+        }
+
+        let rawExt = (json["ext"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ext: String
+        if let rawExt, !rawExt.isEmpty, rawExt.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+            ext = rawExt
+        } else {
+            ext = ShareQueue.fileExtension(for: resolvedURL, mimeType: fileResp.mimeType)
+        }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resolved-\(item.id.uuidString).\(ext)")
+        if FileManager.default.fileExists(atPath: tempURL.path) {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+        try FileManager.default.moveItem(at: downloadedURL, to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        var uploadItem = item
+        uploadItem.mimeType = fileResp.mimeType ?? ShareQueue.mimeType(for: ext)
+        try await webhookDestination.ingest(item: uploadItem, localFileURL: tempURL)
     }
 }
 
@@ -458,6 +607,16 @@ public final class ShareQueue {
                     let (fileName, mime) = try await downloadMedia(from: url, itemID: id)
                     updateItem(id, status: .queued, detail: "Downloaded to shared queue", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
                 } catch {
+                    if customDestination == nil, let webhookURL = config.validWebhookURL {
+                        updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
+                        do {
+                            try await DiscordWebhookDestination(webhookURL: webhookURL).postLink(item: item)
+                            updateItem(id, status: .uploaded, detail: "Shared link to tyDB")
+                        } catch {
+                            updateItem(id, status: .failed, detail: error.localizedDescription)
+                        }
+                        return
+                    }
                     updateItem(id, status: .failed, detail: "Download failed: \(error.localizedDescription)")
                     return
                 }
@@ -492,42 +651,55 @@ public final class ShareQueue {
             return
         }
 
+        guard let webhookURL = config.validWebhookURL else {
+            updateItem(
+                id,
+                status: .waitingForDestination,
+                detail: "Saved in queue; no ingest destination."
+            )
+            return
+        }
+        let webhookDest = DiscordWebhookDestination(webhookURL: webhookURL)
+
         if item.localFileName != nil {
-            guard let webhookURL = config.validWebhookURL else {
-                updateItem(
-                    id,
-                    status: .waitingForDestination,
-                    detail: "File saved in App Group; no ingest destination."
-                )
-                return
-            }
             updateItem(id, status: .uploading, detail: "Uploading to Discord webhook…")
             do {
-                let dest = DiscordWebhookDestination(webhookURL: webhookURL)
-                try await dest.ingest(item: item, localFileURL: localFileURL)
+                try await webhookDest.ingest(item: item, localFileURL: localFileURL)
                 updateItem(id, status: .uploaded, detail: "Uploaded to tyDB Discord channel")
+            } catch IngestError.fileTooLarge where item.sourceURL != nil {
+                do {
+                    try await webhookDest.postLink(item: item)
+                    updateItem(id, status: .uploaded, detail: "Shared link to tyDB (file exceeded upload limit)")
+                } catch {
+                    updateItem(id, status: .failed, detail: error.localizedDescription)
+                }
             } catch {
                 updateItem(id, status: .failed, detail: error.localizedDescription)
             }
             return
         }
 
-        // Social / page link without local media bytes
-        guard let resolverURL = config.validResolverURL else {
-            updateItem(
-                id,
-                status: .needsResolver,
-                detail: "Queued in App Group — needs aipc social link resolver (yt-dlp)"
+        // Social / page link without local media bytes: try resolver first, fall back to plain link on any failure.
+        if let resolverURL = config.validResolverURL {
+            updateItem(id, status: .downloading, detail: "Resolving media…")
+            let resolverDest = ResolverEndpointDestination(
+                endpointURL: resolverURL,
+                bearerToken: config.validResolverKey,
+                webhookDestination: webhookDest
             )
-            return
+            do {
+                try await resolverDest.ingest(item: item, localFileURL: nil)
+                updateItem(id, status: .uploaded, detail: "Resolved & uploaded to tyDB")
+                return
+            } catch {
+                // Fall back to posting the plain link when resolving, downloading, or uploading the media fails.
+            }
         }
 
-        updateItem(id, status: .uploading, detail: "Sending link to resolver…")
+        updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
         do {
-            let webhookDest = config.validWebhookURL.map { DiscordWebhookDestination(webhookURL: $0) }
-            let dest = ResolverEndpointDestination(endpointURL: resolverURL, webhookDestination: webhookDest)
-            try await dest.ingest(item: item, localFileURL: nil)
-            updateItem(id, status: .uploaded, detail: "Resolved & added to tyDB")
+            try await webhookDest.postLink(item: item)
+            updateItem(id, status: .uploaded, detail: "Shared link to tyDB")
         } catch {
             updateItem(id, status: .failed, detail: error.localizedDescription)
         }
@@ -542,18 +714,24 @@ public final class ShareQueue {
               let fileName = item.localFileName,
               let webhookURL = config.validWebhookURL else { return }
         let localURL = mediaDirectoryURL.appendingPathComponent(fileName)
-        guard let fileData = try? Data(contentsOf: localURL), fileData.count <= 25 * 1024 * 1024 else { return }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+              fileSize <= 25 * 1024 * 1024 else { return }
 
         let boundary = "Boundary-\(UUID().uuidString)"
-        let body = DiscordWebhookDestination.buildMultipartBody(
-            boundary: boundary,
-            content: item.sourceURL.map { "Shared via tyDB iOS (\($0))" } ?? "Shared via tyDB iOS",
-            fileName: fileName,
-            mimeType: item.mimeType ?? Self.mimeType(for: localURL.pathExtension),
-            fileData: fileData
-        )
         let bodyFileURL = mediaDirectoryURL.appendingPathComponent("bg-\(id.uuidString).multipart")
-        guard (try? body.write(to: bodyFileURL, options: .atomic)) != nil else { return }
+        do {
+            try DiscordWebhookDestination.writeMultipartBody(
+                to: bodyFileURL,
+                boundary: boundary,
+                content: DiscordWebhookDestination.messageContent(for: item),
+                fileName: fileName,
+                mimeType: item.mimeType ?? Self.mimeType(for: localURL.pathExtension),
+                fileURL: localURL
+            )
+        } catch {
+            return
+        }
 
         var request = URLRequest(url: webhookURL)
         request.httpMethod = "POST"
@@ -570,16 +748,32 @@ public final class ShareQueue {
     }
 
     private func downloadMedia(from url: URL, itemID: UUID) async throws -> (String, String) {
-        let (data, resp) = try await URLSession.shared.data(from: url)
+        let dlConfig = URLSessionConfiguration.ephemeral
+        dlConfig.timeoutIntervalForRequest = 20
+        dlConfig.timeoutIntervalForResource = 30
+        let dlSession = URLSession(configuration: dlConfig)
+        defer { dlSession.finishTasksAndInvalidate() }
+
+        let (tempURL, resp) = try await dlSession.download(from: url)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw IngestError.httpError(http.statusCode, "Download failed")
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: tempURL.path)
+        let fileSize = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        if fileSize > 25 * 1024 * 1024 {
+            throw IngestError.fileTooLarge(fileSize)
         }
         let ext = Self.fileExtension(for: url, mimeType: resp.mimeType)
         let mime = resp.mimeType ?? Self.mimeType(for: ext)
         let fileName = "\(itemID.uuidString.prefix(8))-download.\(ext)"
         let destURL = mediaDirectoryURL.appendingPathComponent(fileName)
-        try data.write(to: destURL, options: .atomic)
-        if useSharedKeychain, data.count <= 2 * 1024 * 1024 {
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try? FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: destURL)
+        if useSharedKeychain, fileSize <= 2 * 1024 * 1024, let data = try? Data(contentsOf: destURL) {
             Self.keychainWrite(data, account: "file-\(fileName)")
         }
         return (fileName, mime)

@@ -24,15 +24,17 @@ final class tyDBUITests: XCTestCase {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("tydb-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let queue = ShareQueue(containerURL: tempDir)
+        // Always point tests at a local mock webhook so nothing ever posts to the real Discord channel.
+        queue.saveConfig(IngestConfig(discordWebhookURL: "http://127.0.0.1:1/mock-webhook", resolverEndpointURL: "none"))
 
         _ = try queue.enqueueData(Data("fake-mp4".utf8), fileName: "clip.mp4", mimeType: "video/mp4")
         XCTAssertNotNil(IngestConfig().validWebhookURL, "webhook not baked in")
 
-        // 2. Enqueue social page link without resolver -> needsResolver
+        // 2. Enqueue social page link -> classified as socialLink; fails cleanly when local mock webhook is unreachable
         let socialItem = queue.enqueueURL(URL(string: "https://www.instagram.com/reel/ABC123/")!)
         XCTAssertEqual(socialItem.kind, .socialLink)
         await queue.processItem(id: socialItem.id)
-        XCTAssertEqual(queue.items.first(where: { $0.id == socialItem.id })?.status, .needsResolver)
+        XCTAssertEqual(queue.items.first(where: { $0.id == socialItem.id })?.status, .failed)
 
         // 3. Direct media URL classification + multipart body check
         XCTAssertTrue(ShareQueue.looksLikeDirectMediaURL(URL(string: "https://cdn.discordapp.com/attachments/1/2/funny.mp4")!))
@@ -74,7 +76,7 @@ final class tyDBUITests: XCTestCase {
         queueBtn.tap()
 
         XCTAssertTrue(app.navigationBars["Share Queue"].waitForExistence(timeout: 10))
-                XCTAssertTrue(app.staticTexts["Needs link resolver"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Failed"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["webhookURLField"].exists)
         XCTAssertTrue(app.textFields["resolverURLField"].exists)
         shot("7-share-queue")
