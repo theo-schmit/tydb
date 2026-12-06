@@ -1,98 +1,134 @@
 import SwiftUI
 
-/// Minimal top-of-screen pile: one small glass pill per queued Save, stacked, clearing as each finishes.
+/// What the pill says about the whole batch: the item in hand, or how it all ended.
+struct SavePill: Equatable {
+    enum Phase: Equatable { case downloading, saving, done, failed, denied }
+    let phase: Phase
+    let isVideo: Bool
+    let progress: Double?     // nil: size unknown
+    let text: String
+
+    init?(_ jobs: [SaveJob]) {
+        guard let last = jobs.last else { return nil }
+        let many = jobs.count > 1
+        if let i = jobs.firstIndex(where: { $0.state == .downloading || $0.state == .saving }) ?? jobs.firstIndex(where: { $0.state == .queued }) {
+            let job = jobs[i], saving = job.state == .saving
+            phase = saving ? .saving : .downloading
+            isVideo = job.isVideo
+            progress = job.progress
+            text = (saving ? "Saving" : "Downloading") + (many ? " \(i + 1) of \(jobs.count)" : saving ? "…" : "")
+        } else if let job = jobs.first(where: { $0.state == .denied }) {
+            (phase, isVideo, progress, text) = (.denied, job.isVideo, 1, "Allow Photos")
+        } else if let job = jobs.first(where: \.isFailed) {
+            let n = jobs.filter(\.isFailed).count
+            (phase, isVideo, progress, text) = (.failed, job.isVideo, 0, many ? "\(n) didn’t save" : "Couldn’t save")
+        } else {
+            (phase, isVideo, progress, text) = (.done, last.isVideo, 1, many ? "Saved \(jobs.count)" : "Saved")
+        }
+    }
+}
+
+/// One small glass pill, top centre, for however many Saves are going. It takes touches only when there is
+/// something to tap (Retry, Allow Photos); otherwise they fall through to the site.
 struct SaveOverlay: View {
     private var manager = SaveManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static var topInset: CGFloat {
         (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.safeAreaInsets.top ?? 54
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            ForEach(manager.jobs) { job in
-                SaveRow(job: job)
-                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity),
-                                            removal: .opacity.combined(with: .scale(scale: 0.9))))
+        let pill = SavePill(manager.jobs)
+        ZStack {
+            if let pill {
+                SavePillView(pill: pill)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
             }
         }
-        .animation(.spring(duration: 0.35), value: manager.jobs.map(\.id))
-        .animation(.snappy, value: manager.jobs.map(\.state))
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.45, bounce: 0.25), value: pill?.phase)
+        .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.25), value: pill?.text)
         .padding(.top, Self.topInset + 6)   // the app draws edge to edge, so clear the Dynamic Island ourselves
     }
 }
 
-struct SaveRow: View {
-    let job: SaveJob
+private struct SavePillView: View {
+    let pill: SavePill
+
+    private var tappable: Bool { pill.phase == .failed || pill.phase == .denied }
 
     var body: some View {
-        HStack(spacing: 10) {
-            thumb
-            trailing
+        Button {
+            if pill.phase == .denied { SaveManager.shared.allowPhotos() } else { SaveManager.shared.retry() }
+        } label: {
+            HStack(spacing: 8) {
+                SaveRing(pill: pill).frame(width: 26, height: 26)
+                Text(pill.text)
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .contentTransition(.opacity)
+                if pill.phase == .failed {
+                    Text("Retry").font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .lineLimit(1).fixedSize()
+            .padding(.leading, 7).padding(.trailing, 14).padding(.vertical, 7)
+            .modifier(GlassPill())
+            .contentShape(Capsule())
         }
-        .padding(.leading, 6).padding(.trailing, 14).padding(.vertical, 6)
-        .modifier(GlassPill())
-        .contentShape(Capsule())
-        .onTapGesture(perform: tapped)
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .allowsHitTesting(tappable)
+        .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("saveRow")
-    }
-
-    private var thumb: some View {
-        Group {
-            if let img = job.thumbnail {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else {
-                Image(systemName: "photo").foregroundStyle(.white.opacity(0.6))
-            }
-        }
-        .frame(width: 34, height: 34)
-        .background(.white.opacity(0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
-    }
-
-    @ViewBuilder private var trailing: some View {
-        switch job.state {
-        case .queued:
-            Text("Queued").font(.footnote).foregroundStyle(.white.opacity(0.55))
-        case .downloading, .saving:
-            HStack(spacing: 10) {
-                ProgressBar(value: job.progress).frame(width: 64, height: 4)
-                Text("\(Int((job.progress * 100).rounded()))%")
-                    .font(.footnote.monospacedDigit().weight(.medium))
-                    .frame(width: 34, alignment: .trailing)
-            }
-        case .done:
-            Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(.green)
-                .transition(.scale.combined(with: .opacity))
-        case .failed:
-            Label("Retry", systemImage: "arrow.clockwise").font(.footnote.weight(.medium)).foregroundStyle(.red)
-        case .denied:
-            Label("Allow Photos", systemImage: "lock").font(.footnote.weight(.medium)).foregroundStyle(.orange)
-        }
-    }
-
-    private func tapped() {
-        switch job.state {
-        case .failed: SaveManager.shared.retry(job.id)
-        case .denied:
-            if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-            SaveManager.shared.dismiss(job.id)
-        case .done: SaveManager.shared.dismiss(job.id)
-        default: break
-        }
+        .accessibilityLabel("\(pill.isVideo ? "Video" : "Photo"): \(pill.text)")
+        .accessibilityValue(pill.phase == .downloading ? pill.progress.map { "\(Int($0 * 100)) percent" } ?? "" : "")
     }
 }
 
-private struct ProgressBar: View {
-    let value: Double
-    var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.2))
-                Capsule().fill(.white).frame(width: g.size.width * min(max(value, 0), 1))
-            }
+/// The media's kind inside a progress ring, which closes into the outcome.
+private struct SaveRing: View {
+    let pill: SavePill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var symbol: String {
+        switch pill.phase {
+        case .done: return "checkmark"
+        case .failed: return "exclamationmark"
+        case .denied: return "lock.fill"
+        default: return pill.isVideo ? "video.fill" : "photo.fill"
         }
+    }
+    private var tint: Color {
+        switch pill.phase {
+        case .done: return .green
+        case .failed: return .red
+        case .denied: return .orange
+        default: return .white
+        }
+    }
+    /// Working, but with no number to show: the size is unknown, or Photos has the file.
+    private var spins: Bool { pill.phase == .saving || (pill.phase == .downloading && pill.progress == nil) }
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.2), lineWidth: 2.5)
+            if spins {
+                TimelineView(.animation(paused: reduceMotion)) { t in
+                    Circle().trim(from: 0, to: 0.28)
+                        .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(reduceMotion ? -90 : t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
+                }
+            } else {
+                Circle().trim(from: 0, to: pill.phase == .downloading ? min(max(pill.progress ?? 0, 0), 1) : 1)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: pill.progress)
+            }
+            Image(systemName: symbol)
+                .font(.system(size: pill.phase == .done ? 11 : 9.5, weight: .bold))
+                .foregroundStyle(tint)
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+        }
+        .padding(1.5)
     }
 }
 

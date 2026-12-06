@@ -56,14 +56,17 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(queue.items.allSatisfy { $0.status == .uploaded })
     }
 
-    func testSaveOverlayStacksAndShowsProgress() {
+    private func pill(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "saveRow").firstMatch
+    }
+
+    func testSavePillCountsABatch() {
         let app = XCUIApplication()
         app.launchArguments += ["-tydbDemoSave", "stack"]
         app.launch()
-        let rows = app.descendants(matching: .any).matching(identifier: "saveRow")
-        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(rows.count, 4)
-        XCTAssertTrue(app.staticTexts["64%"].exists)
+        XCTAssertTrue(pill(app).waitForExistence(timeout: 10))
+        XCTAssertEqual(pill(app).label, "Photo: Downloading 2 of 4")
+        XCTAssertEqual(pill(app).value as? String, "64 percent")
     }
 
     func testShareQueueUI() {
@@ -84,16 +87,23 @@ final class tyDBUITests: XCTestCase {
         app.buttons["closeQueueButton"].tap()
     }
 
-    func testFeedNavigation() {
+    /// The app opens on the feed, already playing, and the splash is behind the wordmark.
+    func testOpensOnFeedWithSplashBehindWordmark() {
         let app = XCUIApplication(); app.launch()
+        let download = app.webViews.links["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 30), "feed never rendered")
+        sleep(3)
+        shot("2-opens-on-feed")
+        app.webViews.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 38, dy: 85)).tap()   // the wordmark
         let latest = app.webViews.switches["Latest"].firstMatch
-        XCTAssertTrue(latest.waitForExistence(timeout: 30), "splash never rendered")
+        XCTAssertTrue(latest.waitForExistence(timeout: 10), "wordmark did not bring up the splash")
+        sleep(1)
         shot("2-splash")
         latest.tap()
-        sleep(6)
+        XCTAssertTrue(download.waitForExistence(timeout: 20))
+        sleep(3)
         shot("3-latest-feed")
-        XCTAssertEqual(app.state, .runningForeground)
-        try? app.debugDescription.write(toFile: "/tmp/tydb-shots/feed-tree.txt", atomically: true, encoding: .utf8)
     }
 
     /// The native refresh control, on a plain page. The tyDB site claims vertical drags itself
@@ -124,21 +134,38 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Can't reach tyDB"].waitForExistence(timeout: 20))
     }
 
-    /// The feed's download link used to open the CDN in Safari; it now becomes a native Save row.
-    func testDownloadLinkStartsNativeSave() {
-        let app = XCUIApplication(); app.launchArguments = ["-tydbSaveLinger", "60"]; app.launch()
-        let latest = app.webViews.switches["Latest"].firstMatch
-        XCTAssertTrue(latest.waitForExistence(timeout: 30))
-        latest.tap()
-        let download = app.webViews.links.matching(NSPredicate(format: "label CONTAINS[c] 'download'")).firstMatch
-        XCTAssertTrue(download.waitForExistence(timeout: 20), "no download link in the feed")
+    /// Taps Save on one item's own page and sees it all the way into Photos, answering the system prompt if it shows.
+    private func save(_ id: Int, _ kind: String) {
+        let app = XCUIApplication()
+        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/\(id)", "-tydbSaveLinger", "20"]
+        app.launch()
+        let download = app.webViews.links["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 30), "no Save link")
+        sleep(2)
         download.tap()
-        sleep(3); shot("5-after-tap")
-        try? app.debugDescription.write(toFile: "/tmp/tydb-shots/save-tree.txt", atomically: true, encoding: .utf8)
-        let row = app.descendants(matching: .any).matching(identifier: "saveRow").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15), "Save did not start a native download")
-        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").state == .runningForeground)
-        shot("5-save-download")
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
+        if allow.waitForExistence(timeout: 4) { shot("5-prompt-\(kind)"); allow.tap() }
+        let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(kind): Saved")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15), "no Saved pill")
+        shot("5-saved-\(kind)")
+        XCTAssertEqual(app.state, .runningForeground, "Save left the app")
+    }
+    func testSaveVideoToPhotos() { save(8330, "Video") }
+    func testSaveImageToPhotos() { save(10425, "Photo") }
+
+    /// Holding Save used to open the file in a browser through iOS's link preview.
+    func testLongPressOnSaveStaysInApp() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/8330", "-tydbSaveLinger", "20"]
+        app.launch()
+        let download = app.webViews.links["Download"].firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 30)); sleep(2)
+        download.press(forDuration: 1.2)
+        sleep(2)
+        shot("5-long-press")
+        XCTAssertFalse(app.buttons["Open Link"].exists, "link preview menu came up")
+        XCTAssertTrue(pill(app).exists, "a long press did not save")
+        XCTAssertEqual(app.state, .runningForeground)
     }
 
     /// Scrolling to a video starts playback at the beginning (< 1.5s) instead of jumping to a wall-clock offset,

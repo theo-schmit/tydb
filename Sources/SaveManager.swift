@@ -1,41 +1,52 @@
 import ActivityKit
-import AVFoundation
 import Observation
 import Photos
-import UIKit
+import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-/// One card's Save: queued → downloading → saving → done (or failed / denied).
+/// One Save: queued → downloading → saving → done (or failed / denied).
 struct SaveJob: Identifiable, Equatable {
     enum State: Equatable { case queued, downloading, saving, done, failed(String), denied }
     let id = UUID()
     let url: URL
     var fileName: String
-    var thumbnail: UIImage?
-    var progress = 0.0
+    var isVideo: Bool
+    var progress: Double?                 // nil while the server hasn't said how big the file is
     var state = State.queued
+    var file: URL?                        // downloaded, waiting for Photos access
+
+    var isSettled: Bool {
+        switch state {
+        case .done, .failed, .denied: return true
+        default: return false
+        }
+    }
+    var isFailed: Bool { if case .failed = state { return true }; return false }
 }
 
 /// Serial Save-to-Photos queue. Downloads run on a background URLSession (they survive the app being
-/// suspended), one at a time; the overlay and the Live Activity both read from here.
+/// suspended), one at a time; the pill and the Live Activity both read from here. Jobs stay until the whole
+/// batch has settled, so the pill can say "2 of 3".
 @MainActor @Observable
 final class SaveManager {
     static let shared = SaveManager()
     static var backgroundCompletion: (() -> Void)?
-    /// Seconds a finished row stays up before clearing.
-    static let linger: Duration = {
+    /// Seconds a finished batch stays up before clearing.
+    static let linger: Double = {
         #if DEBUG
         if let i = CommandLine.arguments.firstIndex(of: "-tydbSaveLinger"), i + 1 < CommandLine.arguments.count,
-           let n = Int(CommandLine.arguments[i + 1]) { return .seconds(n) }
+           let n = Double(CommandLine.arguments[i + 1]) { return n }
         #endif
-        return .seconds(3)
+        return 2
     }()
 
     private(set) var jobs: [SaveJob] = []
     var demo = false                      // screenshot mode: freeze states, no network
     @ObservationIgnored private var activity: Activity<DownloadAttributes>?
     @ObservationIgnored private var lastPushed = -1.0
+    @ObservationIgnored private var clearTask: Task<Void, Never>?
+    @ObservationIgnored private var authTask: Task<Bool, Never>?
     @ObservationIgnored private let delegate = SaveSessionDelegate()
     @ObservationIgnored private lazy var session: URLSession = {
         #if targetEnvironment(simulator)
@@ -50,70 +61,94 @@ final class SaveManager {
 
     // MARK: entry points
 
-    /// `hint` is the card's poster/image URL, for a thumbnail before the file exists.
-    func enqueue(url: URL, fileName: String?, hint: URL?) {
+    func enqueue(url: URL, fileName: String?) {
         guard url.scheme == "https" || url.scheme == "http" else { return }
-        // Tapping Save twice on the same item shouldn't download it twice.
-        if jobs.contains(where: { $0.url == url && $0.state != .done }) { return }
-        var job = SaveJob(url: url, fileName: Self.name(fileName, url))
-        job.state = .queued
-        jobs.append(job)
-        let id = job.id
-        if let hint {
-            Task {
-                guard let (data, _) = try? await URLSession.shared.data(from: hint), let img = UIImage(data: data) else { return }
-                if let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].thumbnail == nil { jobs[i].thumbnail = img }
+        // Tapping Save twice on the same item shouldn't save it twice, but should retry one that didn't make it.
+        if let old = jobs.first(where: { $0.url == url }) {
+            if old.isFailed || old.state == .denied { retry() }
+            return
+        }
+        if jobs.allSatisfy({ $0.state == .done }) { jobs.removeAll() }   // a new batch counts from one
+        let name = Self.name(fileName, url)
+        let type = UTType(filenameExtension: (name as NSString).pathExtension)
+        jobs.append(SaveJob(url: url, fileName: name, isVideo: type?.conforms(to: .movie) ?? false))
+        Task { _ = await authorize() }   // ask now, while the tap is fresh, but never hold the download for the prompt
+        pump()
+    }
+
+    /// Everything that failed goes round again. A file that only lacked Photos access is not downloaded twice.
+    func retry() {
+        for i in jobs.indices where jobs[i].isFailed || jobs[i].state == .denied {
+            if jobs[i].file != nil {
+                jobs[i].state = .saving
+                let id = jobs[i].id
+                Task { await store(id) }
+            } else {
+                jobs[i].state = .queued; jobs[i].progress = nil
             }
         }
-        Task { _ = await Self.authorize() }   // ask up front, but never hold the download for the prompt
         pump()
     }
 
-    func retry(_ id: UUID) {
-        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[i].state = .queued; jobs[i].progress = 0
-        pump()
+    /// The pill's "Allow Photos". iOS only lists Photos under Settings → tyDB once its own prompt has been
+    /// answered, so as long as it hasn't been, show the prompt instead of sending anyone to a page without the switch.
+    func allowPhotos() {
+        if PHPhotoLibrary.authorizationStatus(for: .addOnly) == .notDetermined { return retry() }
+        clearTask?.cancel()   // keep the file: access may be on when they come back
+        if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
     }
 
-    func dismiss(_ id: UUID) {
-        jobs.removeAll { $0.id == id }
-        sync()
+    /// Back in the foreground, possibly from Settings: finish what was waiting for access.
+    func becameActive() {
+        guard !demo, jobs.contains(where: { $0.state == .denied }) else { return }
+        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+        case .authorized, .limited, .notDetermined: retry()
+        default: scheduleClear()
+        }
     }
+
+    /// Relaunched to deliver downloads that finished without us: the session has to exist to hand them over.
+    func reconnect() { _ = session }
 
     // MARK: queue
 
     private func pump() {
         guard !demo, !jobs.contains(where: { $0.state == .downloading || $0.state == .saving }),
-              let i = jobs.firstIndex(where: { $0.state == .queued }) else { return sync() }
+              let i = jobs.firstIndex(where: { $0.state == .queued }) else { return changed() }
         jobs[i].state = .downloading
         let job = jobs[i]
         let task = session.downloadTask(with: job.url)
         task.taskDescription = "\(job.id.uuidString)|\(job.fileName)"
         task.resume()
-        sync()
+        changed()
     }
 
-    func progress(_ taskDesc: String?, _ p: Double) {
-        guard let i = index(taskDesc) else { return }
+    func progress(_ taskDesc: String?, _ p: Double?) {
+        guard let i = index(taskDesc), jobs[i].state == .downloading else { return }
         jobs[i].progress = p
         sync()
     }
 
-    func downloaded(_ taskDesc: String?, file: URL?, error: String?) async {
-        let i = index(taskDesc) ?? adopt(taskDesc)
-        guard let i else { return }
-        let id = jobs[i].id
-        guard let file, error == nil else { return finish(id, .failed(error ?? "Download failed")) }
+    func downloaded(_ taskDesc: String?, file: URL, isVideo: Bool) async {
+        guard let i = index(taskDesc) ?? adopt(taskDesc) else { return }
         jobs[i].progress = 1
+        jobs[i].isVideo = isVideo
+        jobs[i].file = file
         jobs[i].state = .saving
-        sync()
-        jobs[i].thumbnail = await Self.thumbnail(of: file) ?? jobs[i].thumbnail   // the real frame beats the page's hint
-        guard await Self.authorize() else { try? FileManager.default.removeItem(at: file); return finish(id, .denied) }
+        changed()
+        await store(jobs[i].id)
+    }
+
+    private func store(_ id: UUID) async {
+        guard let job = jobs.first(where: { $0.id == id }), let file = job.file else { return }
+        // A download that finished in the background has only moments to reach Photos.
+        let bg = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(bg) }
+        guard await authorize() else { return finish(id, .denied) }
         do {
-            try await Self.saveToPhotos(file)
+            try await Self.saveToPhotos(file, isVideo: job.isVideo)
             finish(id, .done)
         } catch {
-            try? FileManager.default.removeItem(at: file)
             finish(id, .failed("Couldn't save"))
         }
     }
@@ -127,15 +162,37 @@ final class SaveManager {
 
     private func finish(_ id: UUID, _ state: SaveJob.State) {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        jobs[i].state = state
-        sync()
-        if state == .done {
-            Task {
-                try? await Task.sleep(for: Self.linger)
-                dismiss(id)
-            }
+        if state != .denied, let file = jobs[i].file {
+            try? FileManager.default.removeItem(at: file)
+            jobs[i].file = nil
         }
+        jobs[i].state = state
         pump()
+        if jobs.allSatisfy(\.isSettled) {
+            let ok = jobs.allSatisfy { $0.state == .done }
+            UINotificationFeedbackGenerator().notificationOccurred(ok ? .success : .error)
+            AccessibilityNotification.Announcement(SavePill(jobs)?.text ?? "").post()
+        }
+    }
+
+    /// After any change: the Live Activity, and clearing the pill once nothing is left to do.
+    private func changed() {
+        sync()
+        clearTask?.cancel()
+        if !jobs.isEmpty, jobs.allSatisfy(\.isSettled) { scheduleClear() }
+    }
+
+    private func scheduleClear() {
+        guard !demo else { return }
+        let ok = jobs.allSatisfy { $0.state == .done }
+        clearTask?.cancel()
+        clearTask = Task {
+            try? await Task.sleep(for: .seconds(ok ? Self.linger : max(6, Self.linger)))   // longer when there's something to tap
+            guard !Task.isCancelled else { return }
+            for f in jobs.compactMap(\.file) { try? FileManager.default.removeItem(at: f) }
+            jobs.removeAll()
+            sync()
+        }
     }
 
     private func index(_ desc: String?) -> Int? {
@@ -143,10 +200,10 @@ final class SaveManager {
         return jobs.firstIndex { $0.id == id }
     }
 
-    /// The app was relaunched by the system to deliver a finished download: rebuild a row for it.
+    /// The app was relaunched by the system to deliver a finished download: rebuild a job for it.
     private func adopt(_ desc: String?) -> Int? {
         guard let parts = desc?.split(separator: "|", maxSplits: 1), parts.count == 2 else { return nil }
-        var job = SaveJob(url: URL(string: "about:blank")!, fileName: String(parts[1]))
+        var job = SaveJob(url: URL(string: "about:blank")!, fileName: String(parts[1]), isVideo: false)
         job.state = .downloading
         jobs.append(job)
         return jobs.count - 1
@@ -157,7 +214,7 @@ final class SaveManager {
     private func sync() {
         guard !demo, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let cur = jobs.first { $0.state == .downloading || $0.state == .saving }
-            ?? jobs.first { if case .failed = $0.state { return true }; return $0.state == .denied }
+            ?? jobs.first { $0.isFailed || $0.state == .denied }
             ?? jobs.first { $0.state == .done }
         guard let cur else { return endActivity() }
         let phase: DownloadAttributes.ContentState.Phase
@@ -167,18 +224,19 @@ final class SaveManager {
         case .saving: phase = .saving
         default: phase = .downloading
         }
-        let state = DownloadAttributes.ContentState(fileName: cur.fileName, progress: cur.progress, phase: phase,
+        let progress = cur.progress ?? 0
+        let state = DownloadAttributes.ContentState(fileName: cur.fileName, progress: progress, phase: phase,
                                                     remaining: jobs.filter { $0.state == .queued }.count)
         // Throttle: ActivityKit rate-limits updates, and a 1% change isn't visible anyway.
-        if phase == .downloading, abs(cur.progress - lastPushed) < 0.02, cur.progress < 1, activity != nil { return }
-        lastPushed = cur.progress
+        if phase == .downloading, abs(progress - lastPushed) < 0.02, progress < 1, activity != nil { return }
+        lastPushed = progress
         let content = ActivityContent(state: state, staleDate: nil)
         if let activity {
             Task { await activity.update(content) }
-        } else {
+        } else if !jobs.allSatisfy(\.isSettled) {
             activity = try? Activity.request(attributes: DownloadAttributes(), content: content)
         }
-        if phase == .done, jobs.allSatisfy({ $0.state == .done }) { endActivity(after: 4) }
+        if phase == .done { endActivity(after: 4) }
     }
 
     private func endActivity(after seconds: Double = 0) {
@@ -187,7 +245,7 @@ final class SaveManager {
         Task { await a.end(nil, dismissalPolicy: seconds > 0 ? .after(.now + seconds) : .immediate) }
     }
 
-    // MARK: helpers
+    // MARK: Photos
 
     static func name(_ given: String?, _ url: URL) -> String {
         if let given, !given.isEmpty { return given }
@@ -195,29 +253,39 @@ final class SaveManager {
         return last.isEmpty ? "tyDB media" : last
     }
 
-    nonisolated static func authorize() async -> Bool {
-        let s = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-        if s == .notDetermined { return await PHPhotoLibrary.requestAuthorization(for: .addOnly) != .denied }
-        return s == .authorized || s == .limited
-    }
-
-    nonisolated static func saveToPhotos(_ file: URL) async throws {
-        let isVideo = UTType(filenameExtension: file.pathExtension)?.conforms(to: .movie) ?? false
-        try await PHPhotoLibrary.shared().performChanges {
-            let req = PHAssetCreationRequest.forAsset()
-            let opts = PHAssetResourceCreationOptions()
-            opts.shouldMoveFile = true
-            req.addResource(with: isVideo ? .video : .photo, fileURL: file, options: opts)
+    /// Add-only access. The first call shows the system prompt; calls made while it is up wait for the same answer.
+    private func authorize() async -> Bool {
+        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+        case .authorized, .limited: return true
+        case .notDetermined: break
+        default: return false
         }
+        if let authTask { return await authTask.value }
+        // Nobody is there to answer; `becameActive` asks when they are.
+        guard UIApplication.shared.applicationState != .background else { return false }
+        let task = Task { () -> Bool in
+            let s = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            return s == .authorized || s == .limited
+        }
+        authTask = task
+        defer { authTask = nil }
+        return await task.value
     }
 
-    nonisolated static func thumbnail(of file: URL) async -> UIImage? {
-        if let img = UIImage(contentsOfFile: file.path) { return img.preparingThumbnail(of: CGSize(width: 160, height: 160)) }
-        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: file))
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 160, height: 160)
-        guard let (cg, _) = try? await gen.image(at: .zero) else { return nil }
-        return UIImage(cgImage: cg)
+    nonisolated static func saveToPhotos(_ file: URL, isVideo: Bool) async throws {
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let req = PHAssetCreationRequest.forAsset()
+                req.addResource(with: isVideo ? .video : .photo, fileURL: file, options: nil)
+                req.creationDate = Date()   // when it was saved, not the date inside the file, so it sorts as new
+            }
+        } catch {
+            // Photos refuses an image whose bytes don't match its extension, which an archive has plenty of.
+            guard !isVideo, let image = UIImage(contentsOfFile: file.path) else { throw error }
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: image).creationDate = Date()
+            }
+        }
     }
 }
 
@@ -225,22 +293,26 @@ final class SaveManager {
 final class SaveSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didWriteData _: Int64,
                     totalBytesWritten w: Int64, totalBytesExpectedToWrite e: Int64) {
-        let d = t.taskDescription, p = e > 0 ? Double(w) / Double(e) : 0
+        let d = t.taskDescription, p = e > 0 ? Double(w) / Double(e) : nil
         Task { @MainActor in SaveManager.shared.progress(d, p) }
     }
 
     func urlSession(_ s: URLSession, downloadTask t: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let d = t.taskDescription
-        if let code = (t.response as? HTTPURLResponse)?.statusCode, code >= 400 {
-            Task { @MainActor in await SaveManager.shared.downloaded(d, file: nil, error: "Server error \(code)") }
-            return
-        }
+        func fail(_ m: String) { Task { @MainActor in SaveManager.shared.failed(d, m) } }
+        if let code = (t.response as? HTTPURLResponse)?.statusCode, code >= 400 { return fail("Server error \(code)") }
+        // The name says what the file is, or failing that the server does. Anything else (an error page) isn't media.
+        let name = d?.split(separator: "|", maxSplits: 1).last.map(String.init) ?? ""
+        let types = [UTType(filenameExtension: (name as NSString).pathExtension), t.response?.mimeType.flatMap { UTType(mimeType: $0) }]
+        guard t.response?.mimeType != "text/html",
+              let type = types.compactMap({ $0 }).first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) })
+        else { return fail("Not a photo or video") }
         // The system deletes `location` when this returns, so move it now, under a name Photos can read.
-        var ext = (d?.split(separator: "|").last.map(String.init) as NSString?)?.pathExtension ?? ""
-        if ext.isEmpty, let mime = t.response?.mimeType { ext = UTType(mimeType: mime)?.preferredFilenameExtension ?? "" }
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("save-\(UUID().uuidString).\(ext)")
-        let moved = (try? FileManager.default.moveItem(at: location, to: dest)) != nil
-        Task { @MainActor in await SaveManager.shared.downloaded(d, file: moved ? dest : nil, error: moved ? nil : "Download failed") }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("save-\(UUID().uuidString).\(type.preferredFilenameExtension ?? "")")
+        guard (try? FileManager.default.moveItem(at: location, to: dest)) != nil else { return fail("Download failed") }
+        let isVideo = type.conforms(to: .movie)
+        Task { @MainActor in await SaveManager.shared.downloaded(d, file: dest, isVideo: isVideo) }
     }
 
     func urlSession(_ s: URLSession, task t: URLSessionTask, didCompleteWithError error: Error?) {
@@ -266,25 +338,44 @@ enum SaveBridge {
       var a = e.target.closest && e.target.closest('a[download]');
       if (!a) return;
       e.preventDefault();
-      var hint = '', n = a;
-      for (var i = 0; i < 8 && n && !hint; i++, n = n.parentElement) {
-        var v = n.querySelector('video[poster]'), im = n.querySelector('img');
-        hint = (v && v.poster) || (im && (im.currentSrc || im.src)) || '';
-      }
-      window.webkit.messageHandlers.\(handlerName).postMessage({url: a.href, name: a.getAttribute('download') || '', hint: hint});
+      window.webkit.messageHandlers.\(handlerName).postMessage({url: a.href, name: a.getAttribute('download') || ''});
     }, true);
+    // Holding Save a moment too long is still Save. iOS makes no click of it, and would select the text nearby.
+    var hold = 0, held = false, x = 0, y = 0;
+    function selectable(v) { document.documentElement.style.webkitUserSelect = v ? '' : 'none'; }
+    function letGo() { clearTimeout(hold); setTimeout(selectable, 300, true); }
+    document.addEventListener('touchstart', function (e) {
+      var a = e.target.closest && e.target.closest('a[download]');
+      clearTimeout(hold); held = false;
+      if (!a || e.touches.length !== 1) return;
+      selectable(false);
+      x = e.touches[0].clientX; y = e.touches[0].clientY;
+      hold = setTimeout(function () { held = true; a.click(); }, 400);
+    }, {capture: true, passive: true});
+    document.addEventListener('touchmove', function (e) {
+      if (Math.hypot(e.touches[0].clientX - x, e.touches[0].clientY - y) > 10) clearTimeout(hold);
+    }, {capture: true, passive: true});
+    document.addEventListener('touchcancel', letGo, true);
+    document.addEventListener('touchend', function (e) {
+      letGo();
+      if (!held) return;
+      held = false;
+      e.preventDefault();
+    }, {capture: true, passive: false});
     """, injectionTime: .atDocumentStart, forMainFrameOnly: true) }
 
-    /// Fallback for a Save link the script doesn't see (opened as a navigation): the CDN's `?download=1`.
+    /// A media file rather than a page: anything on the CDN, or a link asking to be downloaded. The app never
+    /// shows one of these as a page, however the navigation came about; it saves it.
     static func isSaveURL(_ url: URL) -> Bool {
-        (url.scheme == "https" || url.scheme == "http")
-            && URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "download" && $0.value == "1" } == true
+        guard url.scheme == "https" || url.scheme == "http" else { return false }
+        return url.host() == "media.marcomiralles.com"
+            || URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "download" && $0.value == "1" } == true
     }
 
     @MainActor static func handle(_ body: Any) {
         guard let m = body as? [String: Any], let s = m["url"] as? String, let url = URL(string: s) else { return }
         let name = (m["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        SaveManager.shared.enqueue(url: url, fileName: name, hint: (m["hint"] as? String).flatMap(URL.init(string:)))
+        SaveManager.shared.enqueue(url: url, fileName: name)
     }
 }
 
@@ -412,34 +503,30 @@ enum VideoScrubBridge {
 
 #if DEBUG
 extension SaveManager {
-    /// `-tydbDemoSave single|stack|done|fail|live`: frozen states for screenshots, no network.
+    /// `-tydbDemoSave single|unknown|saving|stack|done|fail|denied|live`: frozen states for screenshots, no network.
     func loadDemo(_ kind: String) {
-        func art(_ a: UIColor, _ b: UIColor) -> UIImage {
-            UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).image { c in
-                let g = CGGradient(colorsSpace: nil, colors: [a.cgColor, b.cgColor] as CFArray, locations: nil)!
-                c.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 80, y: 80), options: [])
-            }
+        func job(_ n: String, _ p: Double?, _ s: SaveJob.State) -> SaveJob {
+            var j = SaveJob(url: URL(string: "https://example.com/\(n)")!, fileName: n, isVideo: n.hasSuffix("mp4")); j.progress = p; j.state = s
+            return j
         }
-        func job(_ n: String, _ p: Double, _ s: SaveJob.State, _ a: UIColor, _ b: UIColor) -> SaveJob {
-            var j = SaveJob(url: URL(string: "https://example.com/\(n)")!, fileName: n); j.progress = p; j.state = s
-            j.thumbnail = art(a, b); return j
+        if kind.hasPrefix("http") {   // real downloads, comma separated
+            for u in kind.split(separator: ",") { enqueue(url: URL(string: String(u))!, fileName: nil) }
+            return
         }
-        if kind.hasPrefix("http") { enqueue(url: URL(string: kind)!, fileName: nil, hint: nil); return }   // real download
         demo = true
         switch kind {
-        case "single": jobs = [job("cat.mp4", 0.42, .downloading, .systemPink, .systemOrange)]
-        case "done": jobs = [job("cat.mp4", 1, .done, .systemPink, .systemOrange)]
-        case "fail": jobs = [job("cat.mp4", 0.3, .failed("x"), .systemPink, .systemOrange)]
-        case "stack": jobs = [job("a.mp4", 1, .done, .systemTeal, .systemBlue), job("b.mp4", 0.64, .downloading, .systemPink, .systemOrange),
-                              job("c.png", 0, .queued, .systemPurple, .systemIndigo), job("d.mp4", 0, .queued, .systemGreen, .systemMint)]
+        case "single": jobs = [job("cat.mp4", 0.42, .downloading)]
+        case "unknown": jobs = [job("cat.png", nil, .downloading)]
+        case "saving": jobs = [job("cat.mp4", 1, .saving)]
+        case "done": jobs = [job("cat.mp4", 1, .done)]
+        case "fail": jobs = [job("cat.mp4", 0.3, .failed("x"))]
+        case "denied": jobs = [job("cat.png", 1, .denied)]
+        case "stack": jobs = [job("a.mp4", 1, .done), job("b.png", 0.64, .downloading), job("c.png", nil, .queued), job("d.mp4", nil, .queued)]
         default:   // "live": a real Live Activity at 64%
-            jobs = [job("cat.mp4", 0.64, .downloading, .systemPink, .systemOrange)]
-            demo = false
+            jobs = [job("cat.mp4", 0.64, .downloading)]
             activity = try? Activity.request(attributes: DownloadAttributes(), content: .init(
                 state: .init(fileName: "cat.mp4", progress: 0.64, phase: .downloading, remaining: 2), staleDate: nil))
-            demo = true
         }
     }
 }
 #endif
-

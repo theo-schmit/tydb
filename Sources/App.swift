@@ -3,11 +3,14 @@ import WebKit
 
 /// The production site. A thin wrapper: the app is the site, nothing is bundled.
 let site = URL(string: "https://memes.marcomiralles.com/")!
+/// Where the app opens: the feed itself, already playing. The bare address is the splash, which waits for a tap;
+/// it is still there behind the wordmark.
+let feed = URL(string: "https://memes.marcomiralles.com/?view=scrolling")!
 #if DEBUG
 /// UI tests point the app elsewhere (`-tydbHome https://offline.invalid/` for the error screen).
-let home = UserDefaults.standard.string(forKey: "tydbHome").flatMap(URL.init(string:)) ?? site
+let home = UserDefaults.standard.string(forKey: "tydbHome").flatMap(URL.init(string:)) ?? feed
 #else
-let home = site
+let home = feed
 #endif
 /// Hosts that stay inside the app. Everything else opens in Safari or its own app.
 let inAppHosts: Set<String> = [site.host()!, home.host()!]
@@ -17,6 +20,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         SaveManager.backgroundCompletion = completionHandler
+        SaveManager.shared.reconnect()
     }
 }
 
@@ -24,6 +28,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct tyDBApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    @State private var launched = false
 
     init() {
         #if DEBUG
@@ -45,12 +50,13 @@ struct tyDBApp: App {
                 .ignoresSafeArea()          // the site pads itself with env(safe-area-inset-*)
                 .preferredColorScheme(.dark)
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        Task { await ShareQueue.shared.processPending() }
+                    guard phase == .active else { return }
+                    SaveManager.shared.becameActive()
+                    Task {
+                        // Uploads wait their turn: at launch the connection belongs to the first video.
+                        if !launched { launched = true; try? await Task.sleep(for: .seconds(4)) }
+                        await ShareQueue.shared.processPending()
                     }
-                }
-                .task {
-                    await ShareQueue.shared.processPending()
                 }
         }
     }
@@ -228,7 +234,7 @@ struct ErrorView: View {
 }
 
 @Observable
-final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     var loadedOnce = false
     var error: String?
     var reloads = 0
@@ -252,8 +258,9 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
-        if SaveBridge.isSaveURL(url) {   // a Save link that navigated instead of clicking: download natively
-            SaveManager.shared.enqueue(url: url, fileName: nil, hint: nil)
+        // A Save link that navigated instead of clicking: download natively.
+        if action.targetFrame?.isMainFrame != false, SaveBridge.isSaveURL(url) || (action.shouldPerformDownload && url.scheme == "https") {
+            SaveManager.shared.enqueue(url: url, fileName: nil)
             return decisionHandler(.cancel)
         }
         let isWeb = url.scheme == "https" || url.scheme == "http"
@@ -275,14 +282,20 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = action.request.url {
-            if SaveBridge.isSaveURL(url) { SaveManager.shared.enqueue(url: url, fileName: nil, hint: nil) }
+            if SaveBridge.isSaveURL(url) { SaveManager.shared.enqueue(url: url, fileName: nil) }
             else if let host = url.host(), inAppHosts.contains(host) { webView.load(action.request) }
             else { UIApplication.shared.open(url) }
         }
         return nil
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    /// The page is there to look at. Not `didFinish`, which waits for the `load` event and so for whatever images
+    /// and videos the feed has started fetching: seconds of spinner over a page that was ready.
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) { reveal() }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { reveal() }
+
+    private func reveal() {
         loadedOnce = true
         error = nil
     }
@@ -320,11 +333,15 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(SaveBridge.makeScript())
         config.userContentController.addUserScript(VideoScrubBridge.makeScript())
         config.userContentController.add(SaveMessageHandler(), name: SaveBridge.handlerName)
+        config.userContentController.addUserScript(WKUserScript(
+            source: "window.webkit.messageHandlers.tydbReady.postMessage(0)", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        config.userContentController.add(model, name: "tydbReady")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = model
         webView.uiDelegate = model
         webView.allowsBackForwardNavigationGestures = true
+        webView.allowsLinkPreview = false   // holding Save a moment too long opened the file in a browser
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
