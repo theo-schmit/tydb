@@ -392,6 +392,8 @@ public final class ShareQueue {
     private var configFileURL: URL { containerURL.appendingPathComponent("config.json") }
     public var mediaDirectoryURL: URL { containerURL.appendingPathComponent("media", isDirectory: true) }
 
+    @ObservationIgnored private var isProcessing = false
+
     public init(containerURL: URL? = nil) {
         if let containerURL {
             self.containerURL = containerURL
@@ -588,6 +590,9 @@ public final class ShareQueue {
     }
 
     public func processPending() async {
+        guard !isProcessing else { return }   // two runs at once would post an item twice
+        isProcessing = true
+        defer { isProcessing = false }
         reload()
         for item in items where item.status != .uploaded && item.status != .uploading && item.status != .downloading {
             await processItem(id: item.id)
