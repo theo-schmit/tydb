@@ -364,11 +364,13 @@ enum SaveBridge {
     }, {capture: true, passive: false});
     """, injectionTime: .atDocumentStart, forMainFrameOnly: true) }
 
-    /// A media file rather than a page: anything on the CDN, or a link asking to be downloaded. The app never
-    /// shows one of these as a page, however the navigation came about; it saves it.
+    private static let mediaExtensions: Set = ["mp4", "mov", "m4v", "jpg", "jpeg", "png", "webp", "gif", "heic"]
+
+    /// A media file rather than a page: anything on the CDN, anything named like one, or a link asking to be
+    /// downloaded. The app never shows one of these as a page, however the navigation came about; it saves it.
     static func isSaveURL(_ url: URL) -> Bool {
         guard url.scheme == "https" || url.scheme == "http" else { return false }
-        return url.host() == "media.marcomiralles.com"
+        return url.host() == "media.marcomiralles.com" || mediaExtensions.contains(url.pathExtension.lowercased())
             || URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "download" && $0.value == "1" } == true
     }
 

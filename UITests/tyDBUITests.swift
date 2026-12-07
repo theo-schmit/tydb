@@ -1,3 +1,4 @@
+import Photos
 import XCTest
 
 private final class MockDestination: IngestDestination, @unchecked Sendable {
@@ -134,24 +135,79 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Can't reach tyDB"].waitForExistence(timeout: 20))
     }
 
-    /// Taps Save on one item's own page and sees it all the way into Photos, answering the system prompt if it shows.
-    private func save(_ id: Int, _ kind: String) {
+    @MainActor private var springboard: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.springboard") }
+    /// Apple's process behind every in-app browser sheet.
+    @MainActor private var browserSheet: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.SafariViewService") }
+
+    /// The library's newest item, read by the test runner with its own full access: what Photos has, not what the app says.
+    @MainActor private func newestAsset() async -> (count: Int, newest: PHAsset?) {
+        if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
+            async let answer = PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            let full = springboard.alerts.buttons["Allow Full Access"]
+            try? await Task.sleep(for: .seconds(1))
+            if full.waitForExistence(timeout: 5) { full.tap() }
+            _ = await answer
+        }
+        XCTAssertEqual(PHPhotoLibrary.authorizationStatus(for: .readWrite), .authorized, "the test can't read Photos")
+        let o = PHFetchOptions()
+        o.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let all = PHAsset.fetchAssets(with: o)
+        return (all.count, all.firstObject)
+    }
+
+    @MainActor private func tapSaveAndCheckPhotos(_ app: XCUIApplication, _ button: XCUIElement, _ kind: String, shot name: String) async {
+        let before = await newestAsset().count
+        app.activate()
+        let tapped = Date()
+        button.tap()
+        let allow = springboard.alerts.buttons["Allow"]
+        if allow.waitForExistence(timeout: 3) { shot("5-prompt-\(kind)"); allow.tap() }
+        let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(kind): Saved")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 25), "no Saved pill")
+        shot(name)
+        XCTAssertNotEqual(browserSheet.state, .runningForeground, "an in-app browser opened")
+        XCTAssertEqual(app.state, .runningForeground, "Save left the app")
+
+        let after = await newestAsset()
+        XCTAssertEqual(after.count, before + 1, "not exactly one new item in Photos")
+        guard let asset = after.newest, let date = asset.creationDate else { return XCTFail("no asset") }
+        let line = "PHASSET \(name): mediaType=\(asset.mediaType == .video ? "video" : "image") \(asset.pixelWidth)x\(asset.pixelHeight) duration=\(asset.duration) creationDate=\(date) tapped=\(tapped) file=\(PHAssetResource.assetResources(for: asset).first?.originalFilename ?? "?") library \(before)->\(after.count)"
+        print(line)
+        let log = URL(fileURLWithPath: "/tmp/tydb-shots/phasset.txt")
+        let old = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+        try? (old + line + "\n").write(to: log, atomically: true, encoding: .utf8)
+        XCTAssertEqual(asset.mediaType, kind == "Video" ? .video : .image)
+        XCTAssertLessThan(abs(date.timeIntervalSince(tapped)), 60, "dated \(date), not now")
+    }
+
+    /// The real thing: the live site's own Download button, under a finger, checked in the Photos library.
+    @MainActor private func saveLive(_ id: Int, _ kind: String) async {
         let app = XCUIApplication()
         app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/\(id)", "-tydbSaveLinger", "20"]
         app.launch()
         let download = app.webViews.links["Download"].firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 30), "no Save link")
-        sleep(2)
-        download.tap()
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
-        if allow.waitForExistence(timeout: 4) { shot("5-prompt-\(kind)"); allow.tap() }
-        let saved = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "\(kind): Saved")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 15), "no Saved pill")
-        shot("5-saved-\(kind)")
-        XCTAssertEqual(app.state, .runningForeground, "Save left the app")
+        try? await Task.sleep(for: .seconds(2))
+        await tapSaveAndCheckPhotos(app, download, kind, shot: "live-tap-\(kind == "Video" ? "video" : "image")-saved")
     }
-    func testSaveVideoToPhotos() { save(8330, "Video") }
-    func testSaveImageToPhotos() { save(10425, "Photo") }
+    @MainActor func testLiveTapSavesVideoToPhotos() async { await saveLive(8330, "Video") }
+    @MainActor func testLiveTapSavesImageToPhotos() async { await saveLive(10425, "Photo") }
+
+    /// However else a page might reach a media file, it is saved and never shown.
+    @MainActor private func saveForm(_ form: String, _ kind: String) async {
+        let app = XCUIApplication()
+        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/8330", "-tydbSaveLinger", "20", "-tydbSaveForm", form]
+        app.launch()
+        let button = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == 'Reach media'")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 30))
+        try? await Task.sleep(for: .seconds(2))
+        await tapSaveAndCheckPhotos(app, button, kind, shot: "form-\(form)")
+        XCTAssertTrue(app.webViews.links["Download"].firstMatch.exists, "the feed was navigated away")
+    }
+    @MainActor func testWindowOpenSaves() async { await saveForm("window.open", "Video") }
+    @MainActor func testLocationSaves() async { await saveForm("location", "Video") }
+    @MainActor func testPlainBlankAnchorSaves() async { await saveForm("anchor", "Video") }
+    @MainActor func testMediaKnownOnlyByItsTypeSaves() async { await saveForm("mime", "Photo") }
 
     /// Holding Save used to open the file in a browser through iOS's link preview.
     func testLongPressOnSaveStaysInApp() {

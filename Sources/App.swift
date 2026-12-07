@@ -278,6 +278,16 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         decisionHandler(.cancel)
     }
 
+    /// The last line: a media file whose address didn't say so.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        let mime = response.response.mimeType ?? ""
+        guard response.isForMainFrame, mime.hasPrefix("video/") || mime.hasPrefix("image/"), let url = response.response.url
+        else { return decisionHandler(.allow) }
+        SaveManager.shared.enqueue(url: url, fileName: response.response.suggestedFilename)
+        decisionHandler(.cancel)
+    }
+
     /// `target=_blank` and `window.open`: in-app hosts open in place, the rest go out.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -336,6 +346,21 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(WKUserScript(
             source: "window.webkit.messageHandlers.tydbReady.postMessage(0)", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(model, name: "tydbReady")
+        #if DEBUG
+        // `-tydbSaveForm window.open|location|anchor|mime`: a button that reaches a media file the given way.
+        if let form = UserDefaults.standard.string(forKey: "tydbSaveForm") {
+            config.userContentController.addUserScript(WKUserScript(source: """
+            var u = document.querySelector('a[download]').href.split('?')[0], b = document.createElement('a'), form = '\(form)';
+            b.textContent = 'Reach media'; b.setAttribute('role', 'button');
+            b.style.cssText = 'position:fixed;left:0;right:0;top:45%;padding:30px;background:#06c;color:#fff;z-index:99999;text-align:center';
+            if (form === 'anchor') { b.href = u; b.target = '_blank'; }
+            else b.onclick = function () {
+              if (form === 'window.open') window.open(u); else location.href = form === 'mime' ? '/apple-icon' : u;
+            };
+            setTimeout(function () { document.body.appendChild(b); }, 1500);   // hydration drops what it didn't render
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
+        #endif
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = model
