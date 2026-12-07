@@ -13,6 +13,6 @@ The card's Save link (`a[download]`, target=_blank to the media CDN) is intercep
 Screenshots: `pill-downloading.png`, `pill-saved.png`, `live-activity-island.png`, `live-activity-app.png`.
 Not exercised: the background URLSession on a real device (the simulator uses a default session because its transfer daemon stalls at 0%).
 
-The app contains no in-app browser. If Save opens one (X, address bar, compass), that is the site's **Home Screen web app**, which has the same icon: iOS opens its links to other hosts in `SafariViewService`. Since ThankYouEpicDB `dee9bae` Download there opens the share sheet (Save Video / Save Image) instead.
+The app contains no in-app browser. If Save opens one (X, address bar, compass), that is the site's **Home Screen web app**, which has the same icon: iOS opens its links to other hosts in `SafariViewService`. Since ThankYouEpicDB `f89bf4d` Download is a same-origin attachment link (`/api/download/<id>/<file>?name=<title>`): browsers save the file directly, iOS Safari after its own one-tap prompt. The Home Screen version still gets an iOS file sheet (Open in… → Save Video / Save to Files), however the download is started. This app catches the link by its `download` attribute, or its file extension, and saves to Photos.
 
 The `testLiveTap…` and `…Saves` UI tests tap the live site and read the result back from the Photos library with `PHAsset`.
