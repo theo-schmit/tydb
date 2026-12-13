@@ -108,6 +108,10 @@ struct WebScreen: View {
                 .sheet(isPresented: $showShareQueue) {
             ShareQueueSheet()
         }
+        // Universal links (https://memes.marcomiralles.com/...) arrive as a browsing-web activity and, in SwiftUI,
+        // also through onOpenURL; both load the exact URL, cold launch or already running.
+        .onOpenURL { model.open($0) }
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { if let url = $0.webpageURL { model.open(url) } }
     }
 }
 
@@ -239,6 +243,16 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     var error: String?
     var reloads = 0
     weak var webView: WKWebView?
+    /// A link that arrived before the web view existed (cold launch).
+    var pendingURL: URL?
+
+    /// Load a universal link in place. Only our own https hosts; anything else is ignored.
+    func open(_ url: URL) {
+        guard url.scheme == "https", let host = url.host(), inAppHosts.contains(host) else { return }
+        guard let webView else { pendingURL = url; return }
+        error = nil
+        webView.load(URLRequest(url: url))
+    }
 
     func reload() {
         reloads += 1
@@ -380,7 +394,8 @@ struct WebView: UIViewRepresentable {
         webView.scrollView.alwaysBounceVertical = true
 
         model.webView = webView
-        webView.load(URLRequest(url: home))
+        webView.load(URLRequest(url: model.pendingURL ?? home))
+        model.pendingURL = nil
         return webView
     }
 
