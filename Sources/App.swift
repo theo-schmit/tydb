@@ -365,15 +365,33 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
 /// which has no Taptic Engine.
 private let hapticLog = Logger(subsystem: "com.theoschmit.estudio.tydb", category: "haptic")
 
-/// `window.webkit.messageHandlers.haptic.postMessage("light" | "medium")`: iOS WebKit has no
-/// `navigator.vibrate`, so the feed's immersive mode taps through here when it opens and closes.
+/// `window.webkit.messageHandlers.haptic.postMessage("prepare" | "light" | "medium")`: iOS WebKit has no
+/// `navigator.vibrate`, so the feed's immersive mode primes the Taptic Engine at touch start (`"prepare"`)
+/// and fires a crisp impact when it opens and closes.
+@MainActor
 final class HapticMessageHandler: NSObject, WKScriptMessageHandler {
+    private let light = UIImpactFeedbackGenerator(style: .light)
+    private let medium = UIImpactFeedbackGenerator(style: .medium)
+
+    override init() {
+        super.init()
+        light.prepare()
+        medium.prepare()
+    }
+
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-        let style: UIImpactFeedbackGenerator.FeedbackStyle = (message.body as? String) == "medium" ? .medium : .light
-        hapticLog.info("haptic \(String(describing: message.body), privacy: .public)")
-        Task { @MainActor in
-            let generator = UIImpactFeedbackGenerator(style: style)
-            generator.impactOccurred()
+        let kind = (message.body as? String) ?? "light"
+        hapticLog.info("haptic \(kind, privacy: .public)")
+        switch kind {
+        case "prepare":
+            light.prepare()
+            medium.prepare()
+        case "medium":
+            medium.impactOccurred()
+            medium.prepare()
+        default:
+            light.impactOccurred()
+            light.prepare()
         }
     }
 }
