@@ -105,6 +105,9 @@ struct WebScreen: View {
             .accessibilityIdentifier("shareQueueButton")
             .padding(.trailing, 16)
             .padding(.bottom, 28)
+            .opacity(model.isImmersive ? 0 : 1)
+            .allowsHitTesting(!model.isImmersive)
+            .animation(.easeOut(duration: 0.15), value: model.isImmersive)
         }
                 .sheet(isPresented: $showShareQueue) {
             ShareQueueSheet()
@@ -246,6 +249,7 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     var loadedOnce = false
     var error: String?
     var reloads = 0
+    var isImmersive = false
     weak var webView: WKWebView?
     /// A link that arrived before the web view existed (cold launch).
     var pendingURL: URL?
@@ -255,6 +259,7 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         guard url.scheme == "https", let host = url.host(), inAppHosts.contains(host) else { return }
         guard let webView else { pendingURL = url; return }
         error = nil
+        isImmersive = false
         webView.load(URLRequest(url: url))
     }
 
@@ -265,6 +270,7 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     func reload() {
         reloads += 1
         error = nil
+        isImmersive = false
         guard let webView else { return }
         // A failed first load leaves no page to reload, so load home instead.
         if webView.url == nil { webView.load(URLRequest(url: home)) } else { webView.reload() }
@@ -341,6 +347,7 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isImmersive = false
         webView.reload()
     }
 
@@ -364,6 +371,19 @@ final class HapticMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// `window.webkit.messageHandlers.immersive.postMessage(true | false)`: hides native chrome
+/// (such as the bottom-right Share Queue pill) while the web feed is in immersive mode.
+final class ImmersiveMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var model: WebModel?
+    init(model: WebModel) { self.model = model }
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        let active = (message.body as? Bool) ?? false
+        Task { @MainActor [weak model] in
+            model?.isImmersive = active
+        }
+    }
+}
+
 struct WebView: UIViewRepresentable {
     let model: WebModel
 
@@ -378,6 +398,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(VideoScrubBridge.makeScript())
         config.userContentController.add(SaveMessageHandler(), name: SaveBridge.handlerName)
         config.userContentController.add(HapticMessageHandler(), name: "haptic")
+        config.userContentController.add(ImmersiveMessageHandler(model: model), name: "immersive")
         config.userContentController.addUserScript(WKUserScript(
             source: "window.webkit.messageHandlers.tydbReady.postMessage(0)", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(model, name: "tydbReady")
