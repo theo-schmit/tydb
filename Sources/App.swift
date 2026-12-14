@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import os
 
 /// The production site. A thin wrapper: the app is the site, nothing is bundled.
 let site = URL(string: "https://memes.marcomiralles.com/")!
@@ -107,6 +108,7 @@ struct WebScreen: View {
             .padding(.bottom, 28)
             .opacity(model.isImmersive ? 0 : 1)
             .allowsHitTesting(!model.isImmersive)
+            .accessibilityHidden(model.isImmersive)
             .animation(.easeOut(duration: 0.15), value: model.isImmersive)
         }
                 .sheet(isPresented: $showShareQueue) {
@@ -359,11 +361,16 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     }
 }
 
+/// Delivery is logged (`log stream --predicate 'category == "haptic"'`) so it can be checked on a simulator,
+/// which has no Taptic Engine.
+private let hapticLog = Logger(subsystem: "com.theoschmit.estudio.tydb", category: "haptic")
+
 /// `window.webkit.messageHandlers.haptic.postMessage("light" | "medium")`: iOS WebKit has no
 /// `navigator.vibrate`, so the feed's immersive mode taps through here when it opens and closes.
 final class HapticMessageHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
         let style: UIImpactFeedbackGenerator.FeedbackStyle = (message.body as? String) == "medium" ? .medium : .light
+        hapticLog.info("haptic \(String(describing: message.body), privacy: .public)")
         Task { @MainActor in
             let generator = UIImpactFeedbackGenerator(style: style)
             generator.impactOccurred()
