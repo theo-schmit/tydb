@@ -352,6 +352,18 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
     }
 }
 
+/// `window.webkit.messageHandlers.haptic.postMessage("light" | "medium")`: iOS WebKit has no
+/// `navigator.vibrate`, so the feed's immersive mode taps through here when it opens and closes.
+final class HapticMessageHandler: NSObject, WKScriptMessageHandler {
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        let style: UIImpactFeedbackGenerator.FeedbackStyle = (message.body as? String) == "medium" ? .medium : .light
+        Task { @MainActor in
+            let generator = UIImpactFeedbackGenerator(style: style)
+            generator.impactOccurred()
+        }
+    }
+}
+
 struct WebView: UIViewRepresentable {
     let model: WebModel
 
@@ -365,6 +377,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(SaveBridge.makeScript())
         config.userContentController.addUserScript(VideoScrubBridge.makeScript())
         config.userContentController.add(SaveMessageHandler(), name: SaveBridge.handlerName)
+        config.userContentController.add(HapticMessageHandler(), name: "haptic")
         config.userContentController.addUserScript(WKUserScript(
             source: "window.webkit.messageHandlers.tydbReady.postMessage(0)", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(model, name: "tydbReady")

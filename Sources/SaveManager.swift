@@ -390,7 +390,7 @@ final class SaveMessageHandler: NSObject, WKScriptMessageHandler {
 
 /// Neutralises the feed's wall-clock `videoPosition` sync (commit 1e4dfc7) when an older web bundle
 /// is still cached or deployed: feed `<video>` elements inside `[data-index]` only accept programmatic
-/// rewinds to `0`, while native scrubber drags and the 3D gallery's detached `<video>` textures are untouched.
+/// rewinds to `0` (except inside immersive mode, whose scrubber seeks), while native scrubber drags and the 3D gallery's detached `<video>` textures are untouched.
 enum VideoScrubBridge {
     @MainActor static func makeScript() -> WKUserScript {
         #if DEBUG
@@ -442,7 +442,7 @@ enum VideoScrubBridge {
               enumerable: true,
               get: desc.get,
               set: function (v) {
-                if (v !== 0 && this.closest && this.closest('[data-index]')) return;
+                if (v !== 0 && this.closest && this.closest('[data-index]') && !this.closest('[data-immersive]')) return;
                 return desc.set.call(this, v);
               }
             });
