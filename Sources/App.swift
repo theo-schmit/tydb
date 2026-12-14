@@ -63,6 +63,7 @@ struct tyDBApp: App {
 }
 
 struct WebScreen: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = WebModel()
     @State private var showShareQueue = false
     private var queue = ShareQueue.shared
@@ -112,6 +113,9 @@ struct WebScreen: View {
         // also through onOpenURL; both load the exact URL, cold launch or already running.
         .onOpenURL { model.open($0) }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { if let url = $0.webpageURL { model.open(url) } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { model.pauseMedia() }
+        }
     }
 }
 
@@ -254,6 +258,10 @@ final class WebModel: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMess
         webView.load(URLRequest(url: url))
     }
 
+    func pauseMedia() {
+        webView?.pauseAllMediaPlayback()
+    }
+
     func reload() {
         reloads += 1
         error = nil
@@ -351,7 +359,7 @@ struct WebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false
         config.applicationNameForUserAgent = "tyDB-iOS/1"
 
         config.userContentController.addUserScript(SaveBridge.makeScript())
