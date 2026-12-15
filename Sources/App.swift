@@ -33,6 +33,9 @@ struct tyDBApp: App {
 
     init() {
         #if DEBUG
+        if CommandLine.arguments.contains("-tydbShakeOnLaunch") {   // UI tests / screenshots: shake without a human
+            Task { @MainActor in try? await Task.sleep(for: .seconds(8)); NotificationCenter.default.post(name: .tydbShake, object: nil) }
+        }
         if let i = CommandLine.arguments.firstIndex(of: "-tydbDemoSave"), i + 1 < CommandLine.arguments.count {
             SaveManager.shared.loadDemo(CommandLine.arguments[i + 1])
         }
@@ -117,6 +120,8 @@ struct WebScreen: View {
         // Universal links (https://memes.marcomiralles.com/...) arrive as a browsing-web activity and, in SwiftUI,
         // also through onOpenURL; both load the exact URL, cold launch or already running.
         .onOpenURL { model.open($0) }
+        // Shake to send a diagnostic report (log + screenshot) through the share sheet.
+        .onReceive(NotificationCenter.default.publisher(for: .tydbShake)) { _ in Feedback.offer(webView: model.webView) }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { if let url = $0.webpageURL { model.open(url) } }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { model.pauseMedia() }
@@ -427,6 +432,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(WKUserScript(
             source: "window.webkit.messageHandlers.tydbReady.postMessage(0)", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(model, name: "tydbReady")
+        config.userContentController.addUserScript(Feedback.captureScript)
         #if DEBUG
         // `-tydbSaveForm window.open|location|anchor|mime`: a button that reaches a media file the given way.
         if let form = UserDefaults.standard.string(forKey: "tydbSaveForm") {
