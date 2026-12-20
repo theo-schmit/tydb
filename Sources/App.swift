@@ -53,7 +53,9 @@ struct tyDBApp: App {
             WebScreen()
                 .ignoresSafeArea()          // the site pads itself with env(safe-area-inset-*)
                 .preferredColorScheme(.dark)
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    // Keep the screen awake while actively using tyDB; restore auto-lock when leaving active state.
+                    UIApplication.shared.isIdleTimerDisabled = (phase == .active)
                     guard phase == .active else { return }
                     SaveManager.shared.becameActive()
                     Task {
