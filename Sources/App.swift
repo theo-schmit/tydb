@@ -122,7 +122,7 @@ struct WebScreen: View {
         // Universal links (https://memes.marcomiralles.com/...) arrive as a browsing-web activity and, in SwiftUI,
         // also through onOpenURL; both load the exact URL, cold launch or already running.
         .onOpenURL { model.open($0) }
-        // Shake to send a diagnostic report (log + screenshot) through the share sheet.
+        // Shake to send a diagnostic report (log + screenshot + optional comment) to the tyDB server.
         .onReceive(NotificationCenter.default.publisher(for: .tydbShake)) { _ in Feedback.offer(webView: model.webView) }
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { if let url = $0.webpageURL { model.open(url) } }
         .onChange(of: scenePhase) { _, phase in

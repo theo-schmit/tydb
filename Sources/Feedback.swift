@@ -2,8 +2,8 @@ import SwiftUI
 import WebKit
 import os
 
-/// Shake the phone: offer to send a diagnostic report (a text log plus a screenshot) through the share sheet.
-/// Nothing is uploaded by the app; the tester picks where it goes (Messages, Mail, AirDrop...).
+/// Shake the phone: offer to send a diagnostic report (a text log, a screenshot, and an optional comment)
+/// directly to the tyDB server (`POST /api/feedback`).
 /// The page is only read, never changed: the script below snapshots state on demand and keeps a small ring of
 /// console errors by wrapping `console.error` and listening for `error` / `unhandledrejection`.
 extension Notification.Name { static let tydbShake = Notification.Name("tydbShake") }
@@ -101,15 +101,21 @@ extension UIWindow {
         return withUnsafePointer(to: &u.machine) { $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) } }
     }
 
-    static func nativeSection() -> String {
+    static func appVersion() -> String {
         let info = Bundle.main.infoDictionary ?? [:]
+        let short = info["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info["CFBundleVersion"] as? String ?? "?"
+        return "\(short) (\(build))"
+    }
+
+    static func nativeSection() -> String {
         let d = UIDevice.current
         return """
         tyDB feedback report
         time:        \(ISO8601DateFormatter().string(from: Date()))
         device:      \(deviceModel())
         ios:         \(d.systemVersion)
-        app build:   \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))
+        app build:   \(appVersion())
         user agent suffix: tyDB-iOS/1
         low power:   \(ProcessInfo.processInfo.isLowPowerModeEnabled)
         screen:      \(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height)) @\(UIScreen.main.scale)x
@@ -129,10 +135,14 @@ extension UIWindow {
         return text + "\n"
     }
 
+    /// Capture the key window downscaled to 1x logical screen points so the uploaded JPEG stays compact.
     static func screenshot() -> UIImage? {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows).first(where: \.isKeyWindow) else { return nil }
-        return UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
         }
     }
@@ -144,49 +154,306 @@ extension UIWindow {
         return vc
     }
 
+    struct Payload: Encodable, Sendable {
+        let comment: String
+        let log: String
+        let screenshotBase64: String?
+        let screenshotMime: String
+        let device: String
+        let iosVersion: String
+        let appVersion: String
+        let pageUrl: String
+    }
+
+    enum UploadError: LocalizedError {
+        case badStatus(Int, String?)
+
+        var errorDescription: String? {
+            switch self {
+            case let .badStatus(code, message):
+                if let message, !message.isEmpty { return message }
+                return "Couldn't send feedback (HTTP \(code))."
+            }
+        }
+    }
+
+    static func endpointURL() -> URL {
+        URL(string: "/api/feedback", relativeTo: home)!.absoluteURL
+    }
+
+    static func submit(comment: String, webView: WKWebView?, shot: UIImage?) async throws {
+        let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let report = await buildReport(webView: webView)
+        let jpegBase64 = shot?.jpegData(compressionQuality: 0.75)?.base64EncodedString()
+        let payload = Payload(
+            comment: trimmed,
+            log: report,
+            screenshotBase64: jpegBase64,
+            screenshotMime: "image/jpeg",
+            device: deviceModel(),
+            iosVersion: UIDevice.current.systemVersion,
+            appVersion: appVersion(),
+            pageUrl: webView?.url?.absoluteString ?? ""
+        )
+        try await upload(payload: payload)
+    }
+
+    static func upload(payload: Payload) async throws {
+        let url = endpointURL()
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("tyDB-iOS/1", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try JSONEncoder().encode(payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let serverMessage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            log.error("feedback upload failed status=\(status) url=\(url.absoluteString, privacy: .public)")
+            throw UploadError.badStatus(status, serverMessage)
+        }
+        log.info("feedback uploaded status=\(status) url=\(url.absoluteString, privacy: .public)")
+    }
+
     private static var busy = false
 
-    /// Shake handler: confirm, then collect and open the share sheet.
+    /// Shake handler: capture a screenshot before presenting, then confirm and upload to `/api/feedback`.
     static func offer(webView: WKWebView?, skipConfirm: Bool = false) {
         guard !busy, let top = topController() else { return }
         busy = true
-        let shot = screenshot()      // before the alert covers the page
-        let go = {
+        let shot = screenshot()      // before the sheet covers the page
+        #if DEBUG
+        if skipConfirm || UserDefaults.standard.bool(forKey: "tydbShakeSkipConfirm") {
+            let comment = UserDefaults.standard.string(forKey: "tydbShakeComment") ?? ""
             Task { @MainActor in
                 defer { busy = false }
-                let text = await buildReport(webView: webView)
-                share(text: text, shot: shot, from: topController() ?? top)
+                do {
+                    try await submit(comment: comment, webView: webView, shot: shot)
+                } catch {
+                    log.error("feedback auto-upload failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            return
+        }
+        #else
+        if skipConfirm {
+            Task { @MainActor in
+                defer { busy = false }
+                try? await submit(comment: "", webView: webView, shot: shot)
+            }
+            return
+        }
+        #endif
+
+        weak var weakHost: FeedbackSheetController?
+        let dismissSheet: @MainActor () -> Void = {
+            guard let host = weakHost else {
+                busy = false
+                return
+            }
+            host.dismiss(animated: true) {
+                host.finish()
             }
         }
-        #if DEBUG
-        if skipConfirm || UserDefaults.standard.bool(forKey: "tydbShakeSkipConfirm") { go(); return }   // simulator checks
-        #else
-        if skipConfirm { go(); return }
-        #endif
-        let alert = UIAlertController(title: "Send feedback?",
-            message: "Shares a diagnostic log and a screenshot of this screen through the share sheet. Nothing is sent until you pick where.",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in busy = false })
-        alert.addAction(UIAlertAction(title: "Share report", style: .default) { _ in go() })
-        top.present(alert, animated: true)
+        let sheetView = FeedbackSheetView(
+            screenshot: shot,
+            onSend: { comment in
+                try await submit(comment: comment, webView: webView, shot: shot)
+            },
+            onCancel: dismissSheet,
+            onSuccessDismiss: dismissSheet
+        )
+        let controller = FeedbackSheetController(rootView: sheetView) {
+            busy = false
+        }
+        weakHost = controller
+        controller.modalPresentationStyle = .pageSheet
+        if let sheet = controller.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.selectedDetentIdentifier = .medium
+            sheet.prefersGrabberVisible = true
+            sheet.delegate = controller
+        }
+        top.present(controller, animated: true)
+    }
+}
+
+private final class FeedbackSheetController: UIHostingController<FeedbackSheetView>, UISheetPresentationControllerDelegate {
+    private var onFinish: (() -> Void)?
+
+    init(rootView: FeedbackSheetView, onFinish: @escaping () -> Void) {
+        self.onFinish = onFinish
+        super.init(rootView: rootView)
+        overrideUserInterfaceStyle = .dark
     }
 
-    static func share(text: String, shot: UIImage?, from top: UIViewController) {
-        let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)
-            .timeSeparator(.omitted)).replacingOccurrences(of: ":", with: "")
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tydb-report-\(stamp)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var items: [URL] = []
-        let logURL = dir.appendingPathComponent("tydb-report-\(stamp).txt")
-        if (try? text.write(to: logURL, atomically: true, encoding: .utf8)) != nil { items.append(logURL) }
-        if let png = shot?.pngData() {
-            let pngURL = dir.appendingPathComponent("tydb-screen-\(stamp).png")
-            if (try? png.write(to: pngURL)) != nil { items.append(pngURL) }
+    @available(*, unavailable)
+    required init?(coder aDecoder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed { finish() }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish()
+    }
+
+    func finish() {
+        let cb = onFinish
+        onFinish = nil
+        cb?()
+    }
+}
+
+private struct FeedbackSheetView: View {
+    let screenshot: UIImage?
+    let onSend: @MainActor (String) async throws -> Void
+    let onCancel: @MainActor () -> Void
+    let onSuccessDismiss: @MainActor () -> Void
+
+    @State private var comment = ""
+    @State private var isSending = false
+    @State private var sent = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Send feedback?")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Text("Sends a diagnostic log and a screenshot of this screen to the tyDB server.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 12) {
+                if let screenshot {
+                    Image(uiImage: screenshot)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 34, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 54)
+                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(screenshot != nil ? "Screenshot included" : "Diagnostic log ready")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                    Text("Captured before this prompt opened")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(10)
+            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            TextField("Add a comment (optional)", text: $comment, axis: .vertical)
+                .lineLimit(3...6)
+                .textFieldStyle(.plain)
+                .padding(12)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(.white.opacity(0.14), lineWidth: 1)
+                )
+                .foregroundStyle(.white)
+                .disabled(isSending || sent)
+                .accessibilityIdentifier("feedbackCommentField")
+
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("feedbackErrorLabel")
+            } else if sent {
+                Label("Feedback sent", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.green)
+                    .accessibilityIdentifier("feedbackSentLabel")
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 12) {
+                Button("Cancel") {
+                    onCancel()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .foregroundStyle(.white)
+                .font(.body.weight(.medium))
+                .disabled(isSending)
+                .accessibilityIdentifier("feedbackCancelButton")
+
+                Button {
+                    send()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isSending {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.black)
+                            Text("Sending...")
+                        } else if sent {
+                            Text("Sent")
+                        } else {
+                            Text("Send")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background((isSending || sent) ? Color.white.opacity(0.6) : Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(.black)
+                    .font(.body.weight(.semibold))
+                }
+                .disabled(isSending || sent)
+                .accessibilityIdentifier("feedbackSendButton")
+            }
         }
-        log.info("report ready \(logURL.path, privacy: .public)")
-        let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceView = top.view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
-        top.present(sheet, animated: true)
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(uiColor: .systemBackground))
+        .preferredColorScheme(.dark)
+        .accessibilityIdentifier("feedbackSheet")
+    }
+
+    private func send() {
+        guard !isSending, !sent else { return }
+        isSending = true
+        errorMessage = nil
+        let text = comment
+        Task { @MainActor in
+            do {
+                try await onSend(text)
+                isSending = false
+                sent = true
+                try? await Task.sleep(for: .milliseconds(750))
+                onSuccessDismiss()
+            } catch {
+                isSending = false
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }
