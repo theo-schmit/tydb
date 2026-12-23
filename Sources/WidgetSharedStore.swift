@@ -310,8 +310,19 @@ public final class WidgetSharedStore: @unchecked Sendable {
             let islandScale = LiveActivitySurface.expandedIsland.scale
             let ts = Self.diagTimestamp()
             let line = "\(ts) write lock=\(lockDims.w)x\(lockDims.h)px(\(Int(round(Double(lockDims.w) / lockScale)))x\(Int(round(Double(lockDims.h) / lockScale)))pt@3x,\(lockScreenJPEG.count)B,os=\(lockStatus)) island=\(islandDims.w)x\(islandDims.h)px(\(Int(round(Double(islandDims.w) / islandScale)))x\(Int(round(Double(islandDims.h) / islandScale)))pt@3x,\(islandJPEG.count)B,os=\(islandStatus))"
-            Self.logger.info("\(line, privacy: .public)")
-            _ = keychainWrite(Data(line.utf8), account: Account.liveActivityWriteDiag)
+            // A half-written pair would show a stale image beside a new title, so a failed write
+            // clears both and the activity renders the placeholder; the line says why.
+            let failed = lockStatus != errSecSuccess || islandStatus != errSecSuccess
+            if failed {
+                keychainDelete(account: Account.liveActivityImage)
+                keychainDelete(account: Account.liveActivityIslandImage)
+                let failedLine = line + " FAILED"
+                Self.logger.error("\(failedLine, privacy: .public)")
+                _ = keychainWrite(Data(failedLine.utf8), account: Account.liveActivityWriteDiag)
+            } else {
+                Self.logger.info("\(line, privacy: .public)")
+                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityWriteDiag)
+            }
 
             let nextVersion: Int
             if let data = keychainRead(account: Account.liveActivityImageVersion).data,

@@ -203,7 +203,7 @@ final class WidgetAndLiveActivityTests: XCTestCase {
 
     @MainActor
     func testRenderWidgetAndLiveActivityScreenshots() throws {
-        let outDir = URL(fileURLWithPath: "/Users/theo/tydb-shots-export/widget-la-fix", isDirectory: true)
+        let outDir = URL(fileURLWithPath: "/Users/theo/tydb-shots-export/live-activity-missing-image", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
         let shortTitle = "Cat staring at soup"
@@ -320,6 +320,15 @@ final class WidgetAndLiveActivityTests: XCTestCase {
             .padding(12)
             .background(Color(white: 0.14))
         try savePNG(fallbackLock, to: outDir.appendingPathComponent("la-lockscreen-missing-image-fallback.png"))
+
+        let fallbackIsland = MemeExpandedIslandView(state: fallbackState, image: nil)
+            .frame(width: 356, height: 112)
+            .padding(10)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+            .padding(12)
+            .background(Color(white: 0.14))
+        try savePNG(fallbackIsland, to: outDir.appendingPathComponent("la-island-missing-image-fallback.png"))
     }
 
     @MainActor
