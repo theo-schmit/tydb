@@ -4,7 +4,10 @@ import WidgetKit
 
 @main
 struct tyDBLiveBundle: WidgetBundle {
-    var body: some Widget { DownloadLiveActivity() }
+    var body: some Widget {
+        DownloadLiveActivity()
+        MemeWidget()
+    }
 }
 
 private extension DownloadAttributes.ContentState {
