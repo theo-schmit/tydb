@@ -92,6 +92,15 @@ targets:
       - Tests
       - Sources/ShareQueue.swift
       - Sources/Secrets.generated.swift
+      - LiveActivity/MemeWidgetViews.swift
+      - LiveActivity/MemeWidget.swift
+      - LiveActivity/MemeWidgetStore.swift
+      - LiveActivity/MemeLiveActivity.swift
+      - Sources/WidgetSharedStore.swift
+      - Sources/MemeActivity.swift
+      - Sources/MemeRerollIntent.swift
+    dependencies:
+      - target: tyDB
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.tests

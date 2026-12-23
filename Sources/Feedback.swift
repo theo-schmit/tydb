@@ -120,6 +120,7 @@ extension UIWindow {
         low power:   \(ProcessInfo.processInfo.isLowPowerModeEnabled)
         screen:      \(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height)) @\(UIScreen.main.scale)x
         interface:   \(UITraitCollection.current.userInterfaceStyle == .dark ? "dark" : "light")
+        live act:    \(WidgetSharedStore.shared.liveActivityDiagnosticSummary())
         """
     }
 

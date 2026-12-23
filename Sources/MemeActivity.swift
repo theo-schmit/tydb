@@ -47,6 +47,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     private let store: WidgetSharedStore
     private let session: URLSession
     private let prefetchCacheDir: URL
+    private let legacyPrefetchCacheDir: URL
 
     public init(
         store: WidgetSharedStore = .shared,
@@ -55,13 +56,36 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     ) {
         self.store = store
         self.session = session
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.legacyPrefetchCacheDir = base.appendingPathComponent("live-activity-prefetch", isDirectory: true)
         if let prefetchCacheDir {
             self.prefetchCacheDir = prefetchCacheDir
         } else {
-            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            self.prefetchCacheDir = base.appendingPathComponent("live-activity-prefetch", isDirectory: true)
+            self.prefetchCacheDir = base.appendingPathComponent(
+                "live-activity-prefetch-v\(WidgetSharedStore.liveActivityImageFormatVersion)",
+                isDirectory: true
+            )
         }
+    }
+
+    /// Removes legacy unversioned `900px` prefetch files and clears pre-v2 Keychain images on upgrade.
+    /// Returns `true` when an upgrade migration occurred (so callers know to refresh any running activity).
+    @discardableResult
+    public func migrateIfNeeded() -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: legacyPrefetchCacheDir.path) {
+            try? fm.removeItem(at: legacyPrefetchCacheDir)
+        }
+        guard store.liveActivityFormatVersion < WidgetSharedStore.liveActivityImageFormatVersion else {
+            return false
+        }
+        store.deleteLiveActivityImage()
+        if fm.fileExists(atPath: prefetchCacheDir.path) {
+            try? fm.removeItem(at: prefetchCacheDir)
+        }
+        store.liveActivityFormatVersion = WidgetSharedStore.liveActivityImageFormatVersion
+        return true
     }
 
     public var areActivitiesEnabled: Bool {
@@ -79,6 +103,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         guard areActivitiesEnabled else {
             return false
         }
+        _ = migrateIfNeeded()
 
         let picked = try await pickAndDownloadMeme(excluding: nil)
         let meme = picked.meme
@@ -117,23 +142,24 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     }
 
     /// Called when the app becomes active: if the user enabled the Live Activity and iOS allows it,
-    /// restart automatically if the previous activity expired (e.g. after iOS's 8-hour limit).
+    /// restart automatically if the previous activity expired (e.g. after iOS's 8-hour limit) OR
+    /// if we just upgraded from an older image format (so stale/blank activities are replaced).
     public func ensureRunningIfEnabled() async {
+        let migrated = migrateIfNeeded()
         guard store.memeLiveActivityEnabled, areActivitiesEnabled else { return }
-        guard Activity<MemeActivityAttributes>.activities.isEmpty else { return }
+        guard Activity<MemeActivityAttributes>.activities.isEmpty || migrated else { return }
         _ = try? await startRandomMeme()
     }
 
     /// Swaps all active Meme Live Activities to a different meme (never repeating the current one).
-    /// Prefers wide or square memes (`aspectRatio >= 0.85`) for the landscape Lock Screen banner,
-    /// falling back to any available meme if none match. Uses the cached batch first and refills
-    /// from `/api/widget?count=12` when `<= 2` unused remain.
-    /// Keeps the current meme unchanged if offline and no replacement can be loaded.
+    /// Uses the versioned prefetch cache first and refills from `/api/widget?count=12` when `<= 2`
+    /// unused remain. Keeps the current meme unchanged if offline and no replacement can be loaded.
     public func reroll() async {
+        _ = migrateIfNeeded()
         let activities = Activity<MemeActivityAttributes>.activities
         let currentId = activities.first?.content.state.memeId ?? store.liveActivityMeme?.id
 
-        // Fast-path: if we already pre-cached a 900px JPEG on disk for a different meme,
+        // Fast-path: if we already pre-cached surface-sized JPEGs on disk for a different meme,
         // swap immediately with ZERO network I/O and prefetch more in the background.
         if let fastPicked = pickFromPrefetchCache(excluding: currentId) {
             let next = fastPicked.meme
@@ -199,23 +225,13 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             throw URLError(.cannotLoadFromNetwork)
         }
 
-        // Order candidates so items already known to be wide/square (`aspectRatio >= 0.85`) come first.
-        // Note: freshly fetched items from `/api/widget` start with `aspectRatio == 0` (unknown) until
-        // their thumbnail is downloaded, while items cached by `MemeWidgetStore` carry their real aspect.
-        let orderedCandidates = candidates.sorted { lhs, rhs in
-            let lhsRank = candidateRank(for: lhs.aspectRatio)
-            let rhsRank = candidateRank(for: rhs.aspectRatio)
-            return lhsRank < rhsRank
-        }
-
-        // Probe up to 6 candidates to find a wide/square meme (`aspectRatio >= 0.85`).
-        // Keep the first valid download as fallback in case every candidate in the batch is tall.
-        var fallback: (meme: CachedMeme, jpeg: Data)?
-        var chosen: (meme: CachedMeme, jpeg: Data)?
+        // Pick the first candidate whose thumbnail downloads cleanly (the left-media layout renders
+        // tall, square, and wide memes uncropped and cleanly).
+        var winner: (meme: CachedMeme, lockJPEG: Data, islandJPEG: Data)?
         var learnedAspects: [String: Double] = [:]
 
-        for candidate in orderedCandidates.prefix(6) {
-            guard let downloaded = await downloadCompactThumbnail(for: candidate) else {
+        for candidate in candidates.prefix(6) {
+            guard let downloaded = await downloadCompactThumbnails(for: candidate) else {
                 continue
             }
             learnedAspects[candidate.id] = downloaded.aspectRatio
@@ -227,20 +243,18 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
                 url: candidate.url,
                 aspectRatio: downloaded.aspectRatio
             )
-            if fallback == nil {
-                fallback = (updatedMeme, downloaded.jpeg)
-            }
-            if downloaded.aspectRatio >= Self.preferredLockScreenMinAspect {
-                chosen = (updatedMeme, downloaded.jpeg)
-                break
-            }
+            winner = (updatedMeme, downloaded.lockJPEG, downloaded.islandJPEG)
+            break
         }
 
-        guard let winner = chosen ?? fallback else {
+        guard let winner else {
             throw URLError(.cannotLoadFromNetwork)
         }
 
-        let version = store.saveLiveActivityImageData(winner.jpeg)
+        let version = store.saveLiveActivityImages(
+            lockScreenJPEG: winner.lockJPEG,
+            islandJPEG: winner.islandJPEG
+        )
 
         // Update learned aspect ratios in the batch and rotate the chosen meme to the back.
         let updatedBatch = batch.map { item -> CachedMeme in
@@ -273,21 +287,28 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         return PickedMeme(meme: winner.meme, imageVersion: version)
     }
 
-    private func prefetchFileURL(for id: String) -> URL {
+    private func prefetchLockURL(for id: String) -> URL {
         let safeID = id.replacingOccurrences(of: "/", with: "_")
-        return prefetchCacheDir.appendingPathComponent("\(safeID).jpg")
+        return prefetchCacheDir.appendingPathComponent("\(safeID).lock.jpg")
+    }
+
+    private func prefetchIslandURL(for id: String) -> URL {
+        let safeID = id.replacingOccurrences(of: "/", with: "_")
+        return prefetchCacheDir.appendingPathComponent("\(safeID).island.jpg")
     }
 
     private func pickFromPrefetchCache(excluding currentId: String?) -> PickedMeme? {
         let batch = store.sharedMemeBatch
-        let candidates = batch
-            .filter { $0.id != currentId }
-            .sorted { candidateRank(for: $0.aspectRatio) < candidateRank(for: $1.aspectRatio) }
+        let candidates = batch.filter { $0.id != currentId }
 
         for candidate in candidates {
-            let fileURL = prefetchFileURL(for: candidate.id)
-            guard let jpeg = try? Data(contentsOf: fileURL), !jpeg.isEmpty else { continue }
-            let version = store.saveLiveActivityImageData(jpeg)
+            let lockURL = prefetchLockURL(for: candidate.id)
+            let islandURL = prefetchIslandURL(for: candidate.id)
+            guard let lockJPEG = try? Data(contentsOf: lockURL), !lockJPEG.isEmpty,
+                  let islandJPEG = try? Data(contentsOf: islandURL), !islandJPEG.isEmpty else {
+                continue
+            }
+            let version = store.saveLiveActivityImages(lockScreenJPEG: lockJPEG, islandJPEG: islandJPEG)
             // Rotate chosen to back of batch so rapid taps never repeat.
             var remaining = batch.filter { $0.id != candidate.id && $0.id != currentId }
             if let currentId, let cur = batch.first(where: { $0.id == currentId }) {
@@ -300,8 +321,9 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         return nil
     }
 
-    /// Background prefetch of up to 4 ready 900px JPEGs so subsequent Reroll taps swap with zero network wait.
+    /// Background prefetch of up to 4 ready surface-sized JPEGs so subsequent Reroll taps swap with zero network wait.
     public func prefetchNextCandidates(excluding currentId: String?) async {
+        _ = migrateIfNeeded()
         try? FileManager.default.createDirectory(at: prefetchCacheDir, withIntermediateDirectories: true)
         var batch = store.sharedMemeBatch
         if batch.count <= 3, let fresh = try? await fetchFreshBatch(count: Self.batchCount), !fresh.isEmpty {
@@ -309,15 +331,19 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         }
         let targets = batch
             .filter { $0.id != currentId }
-            .sorted { candidateRank(for: $0.aspectRatio) < candidateRank(for: $1.aspectRatio) }
             .prefix(4)
 
         var learnedAspects: [String: Double] = [:]
         for item in targets {
-            let fileURL = prefetchFileURL(for: item.id)
-            if FileManager.default.fileExists(atPath: fileURL.path) { continue }
-            if let downloaded = await downloadCompactThumbnail(for: item) {
-                try? downloaded.jpeg.write(to: fileURL, options: .atomic)
+            let lockURL = prefetchLockURL(for: item.id)
+            let islandURL = prefetchIslandURL(for: item.id)
+            if FileManager.default.fileExists(atPath: lockURL.path),
+               FileManager.default.fileExists(atPath: islandURL.path) {
+                continue
+            }
+            if let downloaded = await downloadCompactThumbnails(for: item) {
+                try? downloaded.lockJPEG.write(to: lockURL, options: .atomic)
+                try? downloaded.islandJPEG.write(to: islandURL, options: .atomic)
                 learnedAspects[item.id] = downloaded.aspectRatio
             }
         }
@@ -337,12 +363,6 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             }
             store.sharedMemeBatch = updated
         }
-    }
-
-    private func candidateRank(for aspectRatio: Double) -> Int {
-        if aspectRatio >= Self.preferredLockScreenMinAspect { return 0 } // known wide/square
-        if aspectRatio <= 0 { return 1 }                                 // unknown (needs probe)
-        return 2                                                         // known tall
     }
 
     public func fetchFreshBatch(count: Int = 12) async throws -> [CachedMeme] {
@@ -385,21 +405,21 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         return memes
     }
 
-    private func downloadCompactThumbnail(for meme: CachedMeme) async -> (jpeg: Data, aspectRatio: Double)? {
+    private func downloadCompactThumbnails(
+        for meme: CachedMeme
+    ) async -> (lockJPEG: Data, islandJPEG: Data, aspectRatio: Double)? {
         guard let url = URL(string: meme.thumbnailUrl) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode) else {
+              (200..<300).contains(http.statusCode),
+              let lock = WidgetSharedStore.downsampleForLiveActivity(data: data, surface: .lockScreen),
+              let island = WidgetSharedStore.downsampleForLiveActivity(data: data, surface: .expandedIsland) else {
             return nil
         }
 
-        return WidgetSharedStore.downsampleToJPEG(
-            data: data,
-            maxPixelSize: WidgetSharedStore.liveActivityImageMaxPixels,
-            quality: WidgetSharedStore.liveActivityImageQuality
-        )
+        return (lock.jpeg, island.jpeg, lock.aspectRatio)
     }
 }

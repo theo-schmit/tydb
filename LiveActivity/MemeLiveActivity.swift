@@ -11,7 +11,7 @@ struct MemeLiveActivity: Widget {
         ActivityConfiguration(for: MemeActivityAttributes.self) { context in
             MemeLockScreenView(
                 state: context.state,
-                image: WidgetSharedStore.shared.loadLiveActivityImage()
+                image: WidgetSharedStore.shared.loadLiveActivityImage(for: .lockScreen)
             )
             .widgetURL(memeURL(for: context.state))
             .activityBackgroundTint(.black)
@@ -19,44 +19,14 @@ struct MemeLiveActivity: Widget {
         } dynamicIsland: { context in
             let state = context.state
             let isVideo = state.mediaType == CachedMeme.MediaType.video.rawValue
-            let thumb = WidgetSharedStore.shared.loadLiveActivityImage()
+            let islandThumb = WidgetSharedStore.shared.loadLiveActivityImage(for: .expandedIsland)
 
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    Text("tyDB")
-                        .font(.system(size: 12, weight: .semibold))
-                        .tracking(-0.2)
-                        .foregroundStyle(.white.opacity(0.65))
-                        .padding(.leading, 6)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    Button(intent: RerollMemeActivityIntent()) {
-                        ZStack {
-                            Circle()
-                                .fill(.white.opacity(0.2))
-                                .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
-                                .frame(width: 34, height: 34)
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reroll meme")
-                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    LiveActivityMemeHero(
-                        image: thumb,
-                        isVideo: isVideo,
-                        title: state.title,
-                        height: 132,
-                        cornerRadius: 14,
-                        showsRerollOverlay: false
+                    MemeExpandedIslandView(
+                        state: state,
+                        image: islandThumb
                     )
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 4)
                 }
             } compactLeading: {
                 Image(systemName: isVideo ? "play.rectangle.fill" : "photo.fill")
@@ -81,8 +51,8 @@ struct MemeLiveActivity: Widget {
     }
 }
 
-/// Full-width, full-bleed/fitted Lock Screen meme poster pushing iOS's ~160pt max Live Activity height.
-/// Minimal translucent corner chrome: small PlayBadge bottom-left for videos, small Reroll button bottom-right.
+/// Lock Screen Live Activity (160pt max height, plain black background).
+/// Media sits flush on the left, whole and uncropped; right panel holds title, `tyDB`, and Reroll.
 struct MemeLockScreenView: View {
     let state: MemeActivityAttributes.ContentState
     let image: UIImage?
@@ -92,107 +62,175 @@ struct MemeLockScreenView: View {
     }
 
     var body: some View {
-        LiveActivityMemeHero(
+        LiveActivityLeftMediaCard(
             image: image,
             isVideo: isVideo,
             title: state.title,
             height: 160,
-            cornerRadius: 0,
-            showsRerollOverlay: true
+            minRightWidth: 112,
+            rerollVisualSize: 36,
+            titleFontSize: 15,
+            cornerRadius: 0
         )
     }
 }
 
-/// Full-width meme hero canvas shared by the Lock Screen banner and Expanded Dynamic Island.
-/// Applies `Framing.fills` (`cropLoss <= 0.01` for images) so edge captions are never clipped;
-/// non-matching aspects fit whole over an ambient blur backdrop.
-struct LiveActivityMemeHero: View {
+/// Expanded Dynamic Island view (112pt height <= 120pt limit, plain black background).
+/// Same left-media / right-title + `tyDB` + Reroll arrangement as the Lock Screen banner.
+struct MemeExpandedIslandView: View {
+    let state: MemeActivityAttributes.ContentState
+    let image: UIImage?
+
+    private var isVideo: Bool {
+        state.mediaType == CachedMeme.MediaType.video.rawValue
+    }
+
+    var body: some View {
+        LiveActivityLeftMediaCard(
+            image: image,
+            isVideo: isVideo,
+            title: state.title,
+            height: 112,
+            minRightWidth: 112,
+            rerollVisualSize: 32,
+            titleFontSize: 13.5,
+            cornerRadius: 12
+        )
+    }
+}
+
+/// Pure geometry helper for the left-media Live Activity layout:
+/// - Media fills full `totalHeight` when `totalHeight * aspect <= totalWidth - minRightWidth`.
+/// - Wide memes that hit the right-panel reserve scale down to fit `maxMediaWidth` and
+///   center vertically with zero cropping.
+enum LiveActivityMediaLayout {
+    static func mediaSize(
+        imageAspect: CGFloat,
+        totalWidth: CGFloat,
+        totalHeight: CGFloat,
+        minRightWidth: CGFloat
+    ) -> CGSize {
+        let safeAspect = imageAspect > 0 ? imageAspect : 1.0
+        let maxMediaWidth = max(60, totalWidth - minRightWidth)
+        let fullHeightWidth = totalHeight * safeAspect
+        if fullHeightWidth <= maxMediaWidth {
+            return CGSize(width: fullHeightWidth, height: totalHeight)
+        } else {
+            return CGSize(width: maxMediaWidth, height: maxMediaWidth / safeAspect)
+        }
+    }
+}
+
+/// Plain-black left-media card shared by the Lock Screen and Expanded Dynamic Island.
+/// Draws at most ONE `UIImage` (no blurred duplicate) and always renders title + `tyDB` + Reroll
+/// even when the image is missing.
+struct LiveActivityLeftMediaCard: View {
     let image: UIImage?
     let isVideo: Bool
     let title: String
     let height: CGFloat
+    let minRightWidth: CGFloat
+    let rerollVisualSize: CGFloat
+    let titleFontSize: CGFloat
     let cornerRadius: CGFloat
-    let showsRerollOverlay: Bool
 
     var body: some View {
-        let mediaType: CachedMeme.MediaType = isVideo ? .video : .image
-
         ZStack {
+            Color.black
+
             if let image {
                 GeometryReader { geo in
-                    let boxAspect = geo.size.height > 0 ? geo.size.width / geo.size.height : 2.2
-                    if Framing.fills(image.aspect, in: boxAspect, mediaType) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .clipped()
-                            .contentTransition(.identity)
-                            .transaction { $0.animation = nil }
-                    } else {
-                        ZStack {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .blur(radius: 22, opaque: true)
-                                .overlay(Color.black.opacity(0.42))
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
+                    let media = LiveActivityMediaLayout.mediaSize(
+                        imageAspect: image.aspect,
+                        totalWidth: geo.size.width,
+                        totalHeight: geo.size.height,
+                        minRightWidth: minRightWidth
+                    )
 
+                    HStack(spacing: 0) {
+                        // Left: media flush to left edge, uncropped, vertically centered if wide.
+                        ZStack {
+                            Color.black
                             Image(uiImage: image)
                                 .resizable()
-                                .scaledToFit()
-                                .frame(width: geo.size.width, height: geo.size.height)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: media.width, height: media.height)
+                                .overlay(alignment: .bottomLeading) {
+                                    if isVideo {
+                                        PlayBadge()
+                                            .padding(8)
+                                    }
+                                }
+                                .contentTransition(.identity)
+                                .transaction { $0.animation = nil }
                         }
-                        .contentTransition(.identity)
-                        .transaction { $0.animation = nil }
+                        .frame(width: media.width, height: geo.size.height)
+
+                        // Right: title (as many lines as fit), small tyDB label, bottom-right Reroll.
+                        rightPanel
                     }
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
                 }
             } else {
-                Color.black
-                    .overlay(alignment: .leading) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("tyDB")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.55))
-                            Text(title)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-                        }
-                        .padding(16)
-                    }
+                // Missing-image fallback: still renders title, tyDB, and Reroll — never an empty card.
+                rightPanel
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
-        .overlay(alignment: .bottomLeading) {
-            if isVideo && image != nil {
-                PlayBadge()
-                    .padding(10)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if showsRerollOverlay {
-                Button(intent: RerollMemeActivityIntent()) {
-                    ZStack {
-                        Circle()
-                            .fill(.black.opacity(0.6))
-                            .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.75))
-                            .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
-                            .frame(width: 36, height: 36)
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reroll meme")
-                .padding(6)
-            }
-        }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    private var rightPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: titleFontSize, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(nil)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            HStack(alignment: .bottom, spacing: 6) {
+                Text("tyDB")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(-0.2)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.bottom, 6)
+
+                Spacer(minLength: 4)
+
+                LiveActivityRerollButton(visualSize: rerollVisualSize)
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct LiveActivityRerollButton: View {
+    let visualSize: CGFloat
+
+    var body: some View {
+        Button(intent: RerollMemeActivityIntent()) {
+            ZStack {
+                Circle()
+                    .fill(.white.opacity(0.18))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
+                    .frame(width: visualSize, height: visualSize)
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: visualSize * 0.44, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reroll meme")
     }
 }
