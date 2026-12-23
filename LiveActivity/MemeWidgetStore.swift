@@ -58,7 +58,7 @@ public final class MemeWidgetStore: @unchecked Sendable {
 
     // MARK: - Network + Cache
 
-    public func fetchBatch(count: Int = 8) async throws -> [CachedMeme] {
+    public func fetchBatch(count: Int = 12) async throws -> [CachedMeme] {
         guard let url = URL(string: "\(Self.apiBaseURL)?count=\(count)") else {
             throw URLError(.badURL)
         }

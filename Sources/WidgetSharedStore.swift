@@ -43,17 +43,23 @@ public struct CachedMeme: Codable, Hashable, Sendable {
     )
 }
 
-/// Allowed widget refresh intervals (in minutes).
-public enum WidgetRefreshRate: Int, CaseIterable, Identifiable, Sendable {
-    case fifteenMinutes = 15
-    case thirtyMinutes = 30
-    case oneHour = 60
-    case threeHours = 180
+/// Allowed widget refresh intervals (stored in seconds).
+public enum WidgetRefreshInterval: Int, CaseIterable, Identifiable, Sendable {
+    case thirtySeconds = 30
+    case oneMinute = 60
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+    case thirtyMinutes = 1800
+    case oneHour = 3600
+    case threeHours = 10800
 
     public var id: Int { rawValue }
 
     public var label: String {
         switch self {
+        case .thirtySeconds: return "30 sec"
+        case .oneMinute: return "1 min"
+        case .fiveMinutes: return "5 min"
         case .fifteenMinutes: return "15 min"
         case .thirtyMinutes: return "30 min"
         case .oneHour: return "1 hour"
@@ -62,13 +68,34 @@ public enum WidgetRefreshRate: Int, CaseIterable, Identifiable, Sendable {
     }
 
     public var timeInterval: TimeInterval {
-        TimeInterval(rawValue * 60)
+        TimeInterval(rawValue)
     }
 
-    public static func from(minutes: Int) -> WidgetRefreshRate {
-        WidgetRefreshRate(rawValue: minutes) ?? .fifteenMinutes
+    /// Number of pre-scheduled timeline entries per batch so fast intervals cycle through
+    /// the cached batch without asking iOS to reload the network every 30 seconds.
+    /// - 30s: 60 entries = 30 min
+    /// - 1m:  60 entries = 1 hour
+    /// - 5m:  24 entries = 2 hours
+    /// - 15m / 30m / 1h / 3h: 12 entries = 3h / 6h / 12h / 36h
+    public var timelineEntryCount: Int {
+        switch self {
+        case .thirtySeconds: return 60
+        case .oneMinute: return 60
+        case .fiveMinutes: return 24
+        case .fifteenMinutes, .thirtyMinutes, .oneHour, .threeHours: return 12
+        }
+    }
+
+    public static func from(seconds: Int) -> WidgetRefreshInterval {
+        WidgetRefreshInterval(rawValue: seconds) ?? .fifteenMinutes
+    }
+
+    public static func from(minutes: Int) -> WidgetRefreshInterval {
+        WidgetRefreshInterval(rawValue: minutes * 60) ?? .fifteenMinutes
     }
 }
+
+public typealias WidgetRefreshRate = WidgetRefreshInterval
 
 /// Shared cross-process store between `tyDB` and `tyDBLive` backed purely by the shared
 /// Keychain access group (`$(AppIdentifierPrefix)com.theoschmit.estudio.tydb`) with
@@ -78,11 +105,12 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public static let shared = WidgetSharedStore()
 
     public static let defaultService = "com.theoschmit.estudio.tydb.widget"
-    public static let liveActivityImageMaxPixels = 360
-    public static let liveActivityImageQuality: CGFloat = 0.72
+    public static let liveActivityImageMaxPixels = 900
+    public static let liveActivityImageQuality: CGFloat = 0.82
 
     private enum Account {
-        static let widgetRefreshMinutes = "widget-refresh-minutes"
+        static let widgetRefreshSeconds = "widget-refresh-seconds"
+        static let widgetRefreshMinutes = "widget-refresh-minutes" // legacy v1 key, migrated cleanly on read
         static let memeLiveActivityEnabled = "meme-live-activity-enabled"
         static let liveActivityMeme = "live-activity-meme"
         static let liveActivityImage = "live-activity-image"
@@ -100,29 +128,42 @@ public final class WidgetSharedStore: @unchecked Sendable {
 
     // MARK: - Settings
 
-    public var widgetRefreshMinutes: Int {
+    public var widgetRefreshSeconds: Int {
         get {
             lock.withLock {
-                guard let data = keychainRead(account: Account.widgetRefreshMinutes),
-                      let str = String(data: data, encoding: .utf8),
-                      let value = Int(str),
-                      WidgetRefreshRate(rawValue: value) != nil else {
-                    return WidgetRefreshRate.fifteenMinutes.rawValue
+                if let data = keychainRead(account: Account.widgetRefreshSeconds),
+                   let str = String(data: data, encoding: .utf8),
+                   let value = Int(str),
+                   WidgetRefreshInterval(rawValue: value) != nil {
+                    return value
                 }
-                return value
+                // Migrate legacy minute-based setting from v1 so existing users keep their choice.
+                if let legacyData = keychainRead(account: Account.widgetRefreshMinutes),
+                   let legacyStr = String(data: legacyData, encoding: .utf8),
+                   let legacyMinutes = Int(legacyStr) {
+                    let migrated = WidgetRefreshInterval.from(minutes: legacyMinutes).rawValue
+                    keychainWrite(Data("\(migrated)".utf8), account: Account.widgetRefreshSeconds)
+                    return migrated
+                }
+                return WidgetRefreshInterval.fifteenMinutes.rawValue
             }
         }
         set {
-            let valid = WidgetRefreshRate.from(minutes: newValue).rawValue
+            let valid = WidgetRefreshInterval.from(seconds: newValue).rawValue
             lock.withLock {
-                keychainWrite(Data("\(valid)".utf8), account: Account.widgetRefreshMinutes)
+                keychainWrite(Data("\(valid)".utf8), account: Account.widgetRefreshSeconds)
             }
         }
     }
 
+    public var widgetRefreshInterval: WidgetRefreshInterval {
+        get { WidgetRefreshInterval.from(seconds: widgetRefreshSeconds) }
+        set { widgetRefreshSeconds = newValue.rawValue }
+    }
+
     public var widgetRefreshRate: WidgetRefreshRate {
-        get { WidgetRefreshRate.from(minutes: widgetRefreshMinutes) }
-        set { widgetRefreshMinutes = newValue.rawValue }
+        get { widgetRefreshInterval }
+        set { widgetRefreshInterval = newValue }
     }
 
     public var memeLiveActivityEnabled: Bool {

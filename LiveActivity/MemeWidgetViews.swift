@@ -47,9 +47,9 @@ struct SmallMemeView: View {
     var body: some View {
         ZStack {
             if image == nil && !isPlaceholder {
-                SmallTitleCard(meme: meme)
+                MemeTitleFallbackCard(meme: meme, compact: true)
             } else {
-                MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 8, radius: 12)
+                MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 4, radius: 12)
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -59,115 +59,90 @@ struct SmallMemeView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !isPlaceholder {
-                WidgetRerollButton(style: .badge)
+                WidgetRerollButton(size: 22)
                     .padding(8)
             }
         }
     }
 }
 
-struct SmallTitleCard: View {
+struct MemeTitleFallbackCard: View {
     let meme: CachedMeme
+    let compact: Bool
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let ink = Ink(scheme)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             Wordmark()
             Spacer(minLength: 6)
             Text(meme.title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: compact ? 15 : 17, weight: .semibold))
                 .foregroundStyle(ink.primary)
-                .lineLimit(4)
+                .lineLimit(compact ? 4 : 3)
             Text("Not downloaded")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(ink.secondary)
         }
-        .padding(14)
+        .padding(compact ? 14 : 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 
-// MARK: - Medium: tile + text
+// MARK: - Medium: edge-to-edge meme hero with minimal corner chrome
 
 struct MediumMemeView: View {
     let meme: CachedMeme
     let image: UIImage?
     let isPlaceholder: Bool
-    @Environment(\.colorScheme) private var scheme
-
-    /// The tile takes the meme's own shape within 9:16 … 1.25:1.
-    private var tileAspect: CGFloat {
-        min(max(image?.aspect ?? 1, 9.0 / 16.0), 1.25)
-    }
 
     var body: some View {
-        let ink = Ink(scheme)
-        HStack(spacing: 12) {
-            MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder)
-                .aspectRatio(tileAspect, contentMode: .fit)
-                .clipShape(ContainerRelativeShape())
-                .overlay(alignment: .bottomTrailing) {
-                    if meme.mediaType == .video && !isPlaceholder && image != nil {
-                        PlayBadge().padding(6)
-                    }
-                }
-                .layoutPriority(1)
-
-            VStack(alignment: .leading, spacing: 0) {
-                Wordmark()
-                Spacer(minLength: 8)
-                Text(meme.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ink.primary)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.85)
-                Spacer(minLength: 8)
-                HStack(spacing: 6) {
-                    MetaLine(meme: meme, showsType: false)
-                    Spacer(minLength: 4)
-                    if !isPlaceholder {
-                        WidgetRerollButton(style: .inline)
-                    }
-                }
+        ZStack {
+            if image == nil && !isPlaceholder {
+                MemeTitleFallbackCard(meme: meme, compact: false)
+            } else {
+                MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 4, radius: 12)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .padding(12)
+        .overlay(alignment: .bottomLeading) {
+            if meme.mediaType == .video && !isPlaceholder && image != nil {
+                PlayBadge().padding(10)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !isPlaceholder {
+                WidgetRerollButton(size: 26)
+                    .padding(10)
+            }
+        }
     }
 }
 
-// MARK: - Large: picture + footer
+// MARK: - Large: edge-to-edge meme hero with minimal corner chrome
 
 struct LargeMemeView: View {
     let meme: CachedMeme
     let image: UIImage?
     let isPlaceholder: Bool
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let ink = Ink(scheme)
-        VStack(spacing: 0) {
-            MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 12, radius: 10)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(meme.title)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(ink.primary)
-                    .lineLimit(2)
-                HStack(spacing: 8) {
-                    Wordmark()
-                    Spacer()
-                    MetaLine(meme: meme, showsType: true)
-                    if !isPlaceholder {
-                        WidgetRerollButton(style: .inline)
-                    }
-                }
+        ZStack {
+            if image == nil && !isPlaceholder {
+                MemeTitleFallbackCard(meme: meme, compact: false)
+            } else {
+                MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 6, radius: 14)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 14)
+        }
+        .overlay(alignment: .bottomLeading) {
+            if meme.mediaType == .video && !isPlaceholder && image != nil {
+                PlayBadge().padding(12)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !isPlaceholder {
+                WidgetRerollButton(size: 28)
+                    .padding(12)
+            }
         }
     }
 }
@@ -275,36 +250,17 @@ struct PlayBadge: View {
 }
 
 struct WidgetRerollButton: View {
-    enum Style {
-        /// Small widget: subtle 22pt circular translucent badge at top-right.
-        case badge
-        /// Medium / Large widget: subtle inline icon in the text/footer row (zero image overlap).
-        case inline
-    }
-
-    let style: Style
-    @Environment(\.colorScheme) private var scheme
+    let size: CGFloat
 
     var body: some View {
         Button(intent: RerollWidgetMemeIntent()) {
-            switch style {
-            case .badge:
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(.black.opacity(0.52)))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.5))
-                    .widgetAccentable()
-            case .inline:
-                let ink = Ink(scheme)
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ink.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(ink.hairline))
-                    .widgetAccentable()
-            }
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: size * 0.43, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(Circle().fill(.black.opacity(0.55)))
+                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+                .widgetAccentable()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Reroll meme")

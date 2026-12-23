@@ -38,6 +38,11 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
 
     private static let apiBaseURL = "https://memes.marcomiralles.com/api/widget"
     private static let userAgent = "tyDB-iOS/1"
+    private static let batchCount = 12
+    /// Lock Screen Live Activities are wide (~2.2:1 at 160pt height). Prefer wide or square memes
+    /// (`width / height >= 0.85`) so the meme fills the Lock Screen banner dramatically; fall back
+    /// to any meme if none in the batch qualify.
+    public static let preferredLockScreenMinAspect: Double = 0.85
 
     private let store: WidgetSharedStore
     private let session: URLSession
@@ -63,8 +68,9 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             return false
         }
 
-        let meme = try await pickNextMeme(excluding: nil)
-        let version = await downloadAndStoreCompactThumbnail(for: meme) ?? store.liveActivityImageVersion
+        let picked = try await pickAndDownloadMeme(excluding: nil)
+        let meme = picked.meme
+        let version = picked.imageVersion
         store.liveActivityMeme = meme
 
         // End any existing Meme Live Activities first so we never duplicate.
@@ -104,29 +110,27 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     }
 
     /// Swaps all active Meme Live Activities to a different meme (never repeating the current one).
-    /// Uses the cached batch first and refills from `/api/widget?count=8` when `<= 2` unused remain.
+    /// Prefers wide or square memes (`aspectRatio >= 0.85`) for the landscape Lock Screen banner,
+    /// falling back to any available meme if none match. Uses the cached batch first and refills
+    /// from `/api/widget?count=12` when `<= 2` unused remain.
     /// Keeps the current meme unchanged if offline and no replacement can be loaded.
     public func reroll() async {
         let activities = Activity<MemeActivityAttributes>.activities
         let currentId = activities.first?.content.state.memeId ?? store.liveActivityMeme?.id
 
-        guard let next = try? await pickNextMeme(excluding: currentId),
-              next.id != currentId else {
+        guard let picked = try? await pickAndDownloadMeme(excluding: currentId),
+              picked.meme.id != currentId else {
             return
         }
 
-        guard let version = await downloadAndStoreCompactThumbnail(for: next) else {
-            // Offline or thumbnail unavailable: keep current meme unchanged.
-            return
-        }
-
+        let next = picked.meme
         store.liveActivityMeme = next
         let newState = MemeActivityAttributes.ContentState(
             memeId: next.id,
             title: next.title,
             mediaType: next.mediaType.rawValue,
             url: next.url,
-            imageVersion: version
+            imageVersion: picked.imageVersion
         )
         let content = ActivityContent(state: newState, staleDate: nil)
         for activity in activities {
@@ -136,39 +140,106 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
 
     // MARK: - Batch selection & network
 
-    private func pickNextMeme(excluding currentId: String?) async throws -> CachedMeme {
+    private struct PickedMeme {
+        let meme: CachedMeme
+        let imageVersion: Int
+    }
+
+    private func pickAndDownloadMeme(excluding currentId: String?) async throws -> PickedMeme {
         var batch = store.sharedMemeBatch
         var candidates = batch.filter { $0.id != currentId }
 
         if candidates.isEmpty {
-            let fresh = try await fetchFreshBatch(count: 8)
+            let fresh = try await fetchFreshBatch(count: Self.batchCount)
             batch = fresh
             candidates = fresh.filter { $0.id != currentId }
         }
 
-        guard let chosen = candidates.first else {
+        guard !candidates.isEmpty else {
             throw URLError(.cannotLoadFromNetwork)
         }
 
-        // Rotate chosen to the back of the batch so subsequent rerolls walk through all items without repeating.
-        var remaining = batch.filter { $0.id != chosen.id && $0.id != currentId }
-        if remaining.count <= 2 {
-            // Refill when running low; if offline, keep the remaining cached items.
-            if let refilled = try? await fetchFreshBatch(count: 8), !refilled.isEmpty {
-                let refilledOthers = refilled.filter { $0.id != chosen.id }
-                store.sharedMemeBatch = refilledOthers + [chosen]
-                return chosen
+        // Order candidates so items already known to be wide/square (`aspectRatio >= 0.85`) come first.
+        // Note: freshly fetched items from `/api/widget` start with `aspectRatio == 0` (unknown) until
+        // their thumbnail is downloaded, while items cached by `MemeWidgetStore` carry their real aspect.
+        let orderedCandidates = candidates.sorted { lhs, rhs in
+            let lhsRank = candidateRank(for: lhs.aspectRatio)
+            let rhsRank = candidateRank(for: rhs.aspectRatio)
+            return lhsRank < rhsRank
+        }
+
+        // Probe up to 6 candidates to find a wide/square meme (`aspectRatio >= 0.85`).
+        // Keep the first valid download as fallback in case every candidate in the batch is tall.
+        var fallback: (meme: CachedMeme, jpeg: Data)?
+        var chosen: (meme: CachedMeme, jpeg: Data)?
+        var learnedAspects: [String: Double] = [:]
+
+        for candidate in orderedCandidates.prefix(6) {
+            guard let downloaded = await downloadCompactThumbnail(for: candidate) else {
+                continue
+            }
+            learnedAspects[candidate.id] = downloaded.aspectRatio
+            let updatedMeme = CachedMeme(
+                id: candidate.id,
+                title: candidate.title,
+                mediaType: candidate.mediaType,
+                thumbnailUrl: candidate.thumbnailUrl,
+                url: candidate.url,
+                aspectRatio: downloaded.aspectRatio
+            )
+            if fallback == nil {
+                fallback = (updatedMeme, downloaded.jpeg)
+            }
+            if downloaded.aspectRatio >= Self.preferredLockScreenMinAspect {
+                chosen = (updatedMeme, downloaded.jpeg)
+                break
             }
         }
-        if let currentId, let cur = batch.first(where: { $0.id == currentId }) {
+
+        guard let winner = chosen ?? fallback else {
+            throw URLError(.cannotLoadFromNetwork)
+        }
+
+        let version = store.saveLiveActivityImageData(winner.jpeg)
+
+        // Update learned aspect ratios in the batch and rotate the chosen meme to the back.
+        let updatedBatch = batch.map { item -> CachedMeme in
+            if let aspect = learnedAspects[item.id] {
+                return CachedMeme(
+                    id: item.id,
+                    title: item.title,
+                    mediaType: item.mediaType,
+                    thumbnailUrl: item.thumbnailUrl,
+                    url: item.url,
+                    aspectRatio: aspect
+                )
+            }
+            return item
+        }
+
+        var remaining = updatedBatch.filter { $0.id != winner.meme.id && $0.id != currentId }
+        if remaining.count <= 2 {
+            if let refilled = try? await fetchFreshBatch(count: Self.batchCount), !refilled.isEmpty {
+                let refilledOthers = refilled.filter { $0.id != winner.meme.id }
+                store.sharedMemeBatch = refilledOthers + [winner.meme]
+                return PickedMeme(meme: winner.meme, imageVersion: version)
+            }
+        }
+        if let currentId, let cur = updatedBatch.first(where: { $0.id == currentId }) {
             remaining.append(cur)
         }
-        remaining.append(chosen)
+        remaining.append(winner.meme)
         store.sharedMemeBatch = remaining
-        return chosen
+        return PickedMeme(meme: winner.meme, imageVersion: version)
     }
 
-    public func fetchFreshBatch(count: Int = 8) async throws -> [CachedMeme] {
+    private func candidateRank(for aspectRatio: Double) -> Int {
+        if aspectRatio >= Self.preferredLockScreenMinAspect { return 0 } // known wide/square
+        if aspectRatio <= 0 { return 1 }                                 // unknown (needs probe)
+        return 2                                                         // known tall
+    }
+
+    public func fetchFreshBatch(count: Int = 12) async throws -> [CachedMeme] {
         guard let url = URL(string: "\(Self.apiBaseURL)?count=\(count)") else {
             throw URLError(.badURL)
         }
@@ -199,7 +270,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
                 mediaType: item.mediaType == "video" ? .video : .image,
                 thumbnailUrl: item.thumbnailUrl,
                 url: item.url,
-                aspectRatio: 1.0
+                aspectRatio: 0 // unknown until thumbnail is downloaded
             )
         }
         if !memes.isEmpty {
@@ -208,32 +279,21 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         return memes
     }
 
-    private func downloadAndStoreCompactThumbnail(for meme: CachedMeme) async -> Int? {
+    private func downloadCompactThumbnail(for meme: CachedMeme) async -> (jpeg: Data, aspectRatio: Double)? {
         guard let url = URL(string: meme.thumbnailUrl) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let result = WidgetSharedStore.downsampleToJPEG(
-                data: data,
-                maxPixelSize: WidgetSharedStore.liveActivityImageMaxPixels,
-                quality: WidgetSharedStore.liveActivityImageQuality
-              ) else {
+              (200..<300).contains(http.statusCode) else {
             return nil
         }
 
-        // Update aspectRatio on stored meme if we learned the real image aspect.
-        let updated = CachedMeme(
-            id: meme.id,
-            title: meme.title,
-            mediaType: meme.mediaType,
-            thumbnailUrl: meme.thumbnailUrl,
-            url: meme.url,
-            aspectRatio: result.aspectRatio
+        return WidgetSharedStore.downsampleToJPEG(
+            data: data,
+            maxPixelSize: WidgetSharedStore.liveActivityImageMaxPixels,
+            quality: WidgetSharedStore.liveActivityImageQuality
         )
-        store.liveActivityMeme = updated
-        return store.saveLiveActivityImageData(result.jpeg)
     }
 }

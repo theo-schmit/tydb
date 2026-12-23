@@ -35,7 +35,7 @@ public struct RerollMemeActivityIntent: LiveActivityIntent {
 }
 
 /// Coordinates instant widget rerolls using already-downloaded cached memes first,
-/// refilling from `/api/widget?count=8` when `<= 2` unused memes remain.
+/// refilling from `/api/widget?count=12` when `<= 2` unused memes remain.
 public enum MemeWidgetReroll {
     public static func reroll(
         widgetStore: MemeWidgetStore = .shared,
@@ -60,7 +60,7 @@ public enum MemeWidgetReroll {
 
             // If remaining unused ready memes <= 2, refill in the background while preserving the pinned meme at index 0.
             let remainingUnused = readyCandidates.count - 1
-            if remainingUnused <= 2, let fresh = try? await widgetStore.fetchBatch(count: 8), !fresh.isEmpty {
+            if remainingUnused <= 2, let fresh = try? await widgetStore.fetchBatch(count: 12), !fresh.isEmpty {
                 let merged = [next] + fresh.filter { $0.id != next.id }
                 widgetStore.saveCachedMemes(merged)
                 sharedStore.sharedMemeBatch = merged
@@ -69,7 +69,7 @@ public enum MemeWidgetReroll {
         }
 
         // No ready alternative in cache — try fetching a fresh batch. If offline, keep current meme unchanged.
-        if let fresh = try? await widgetStore.fetchBatch(count: 8), !fresh.isEmpty {
+        if let fresh = try? await widgetStore.fetchBatch(count: 12), !fresh.isEmpty {
             let candidates = fresh.filter { $0.id != currentId }
             if let next = candidates.first {
                 let reordered = [next] + fresh.filter { $0.id != next.id }

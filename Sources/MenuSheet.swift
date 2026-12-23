@@ -17,7 +17,7 @@ struct MenuSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
-    @State private var refreshRate: WidgetRefreshRate = WidgetSharedStore.shared.widgetRefreshRate
+    @State private var refreshRate: WidgetRefreshInterval = WidgetSharedStore.shared.widgetRefreshInterval
     @State private var liveActivityEnabled: Bool = false
     @State private var activitiesAuthorized: Bool = true
     @State private var liveActivityBusy: Bool = false
@@ -138,19 +138,19 @@ struct MenuSheet: View {
     private var widgetSection: some View {
         Section {
             Picker("Refresh Rate", selection: $refreshRate) {
-                ForEach(WidgetRefreshRate.allCases) { rate in
+                ForEach(WidgetRefreshInterval.allCases) { rate in
                     Text(rate.label).tag(rate)
                 }
             }
             .accessibilityIdentifier("widgetRefreshRatePicker")
             .onChange(of: refreshRate) { _, newRate in
-                WidgetSharedStore.shared.widgetRefreshRate = newRate
+                WidgetSharedStore.shared.widgetRefreshInterval = newRate
                 WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
             }
         } header: {
             Text("Widget")
         } footer: {
-            Text("Controls how often Home Screen widgets rotate to the next cached meme.")
+            Text("iOS manages exact WidgetKit timing. Fast intervals (30 sec / 1 min) cycle through a cached batch of memes between refreshes and may be throttled by iOS under Low Power Mode or heavy budget use.")
         }
     }
 
@@ -198,7 +198,7 @@ struct MenuSheet: View {
             Text("Lock Screen")
         } footer: {
             if activitiesAuthorized {
-                Text("Shows a random meme on your Lock Screen and Dynamic Island with a Reroll button.")
+                Text("Shows a meme on your Lock Screen and Dynamic Island. Tap Reroll anytime to swap—iOS requires a push server for automatic background updates.")
             }
         }
     }

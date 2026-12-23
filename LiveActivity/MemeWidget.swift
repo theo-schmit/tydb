@@ -10,7 +10,7 @@ struct MemeWidgetEntry: TimelineEntry {
 }
 
 struct MemeTimelineProvider: TimelineProvider {
-    static let batchCount = 8
+    static let batchCount = 12
 
     private let store: MemeWidgetStore
     private let sharedStore: WidgetSharedStore
@@ -63,7 +63,8 @@ struct MemeTimelineProvider: TimelineProvider {
         sharedStore: WidgetSharedStore = .shared,
         now: Date
     ) async -> Timeline<MemeWidgetEntry> {
-        let entryInterval = sharedStore.widgetRefreshRate.timeInterval
+        let interval = sharedStore.widgetRefreshInterval
+        let entryInterval = interval.timeInterval
 
         // If the user just tapped Reroll, honor the pinned meme at index 0 immediately without waiting on network.
         if let pinnedId = sharedStore.pinnedWidgetMemeId {
@@ -74,12 +75,12 @@ struct MemeTimelineProvider: TimelineProvider {
                 ordered.insert(pinned, at: 0)
                 sharedStore.pinnedWidgetMemeId = nil
 
-                let entries = ordered.enumerated().map { index, meme in
-                    let entryDate = now.addingTimeInterval(Double(index) * entryInterval)
-                    let image = store.loadImage(for: meme.id)
-                    return MemeWidgetEntry(date: entryDate, meme: meme, image: image, isPlaceholder: false)
-                }
-                return Timeline(entries: entries, policy: .atEnd)
+                return makeCyclingTimeline(
+                    memes: ordered,
+                    interval: interval,
+                    store: store,
+                    now: now
+                )
             }
             sharedStore.pinnedWidgetMemeId = nil
         }
@@ -96,10 +97,56 @@ struct MemeTimelineProvider: TimelineProvider {
             return Timeline(entries: [offlineEntry], policy: .after(now.addingTimeInterval(entryInterval)))
         }
 
-        let entries = memes.enumerated().map { index, meme in
+        return makeCyclingTimeline(
+            memes: memes,
+            interval: interval,
+            store: store,
+            now: now
+        )
+    }
+
+    /// Pre-schedules cycling entries across the cached batch while loading each unique meme's
+    /// `UIImage` at most once so all 60 entries at 30s share the same <= 12 `UIImage` instances.
+    static func makeCyclingTimeline(
+        memes: [CachedMeme],
+        interval: WidgetRefreshInterval,
+        store: MemeWidgetStore,
+        now: Date
+    ) -> Timeline<MemeWidgetEntry> {
+        var imagesById: [String: UIImage] = [:]
+        imagesById.reserveCapacity(memes.count)
+        for meme in memes where imagesById[meme.id] == nil {
+            if let image = store.loadImage(for: meme.id) {
+                imagesById[meme.id] = image
+            }
+        }
+
+        let entryInterval = interval.timeInterval
+        if memes.count == 1 {
+            let meme = memes[0]
+            let entry = MemeWidgetEntry(
+                date: now,
+                meme: meme,
+                image: imagesById[meme.id],
+                isPlaceholder: false
+            )
+            return Timeline(entries: [entry], policy: .after(now.addingTimeInterval(entryInterval)))
+        }
+
+        let totalEntries = interval.timelineEntryCount
+        var entries: [MemeWidgetEntry] = []
+        entries.reserveCapacity(totalEntries)
+        for index in 0..<totalEntries {
+            let meme = memes[index % memes.count]
             let entryDate = now.addingTimeInterval(Double(index) * entryInterval)
-            let image = store.loadImage(for: meme.id)
-            return MemeWidgetEntry(date: entryDate, meme: meme, image: image, isPlaceholder: false)
+            entries.append(
+                MemeWidgetEntry(
+                    date: entryDate,
+                    meme: meme,
+                    image: imagesById[meme.id],
+                    isPlaceholder: false
+                )
+            )
         }
         return Timeline(entries: entries, policy: .atEnd)
     }
