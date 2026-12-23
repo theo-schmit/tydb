@@ -131,6 +131,29 @@ final class WidgetAndLiveActivityTests: XCTestCase {
         XCTAssertTrue(diag.contains("read "), "Diagnostic summary should include read diag: \(diag)")
     }
 
+    func testDiagnosticSummaryKeepsOneReadLinePerSurfaceAndNamesMissingReads() throws {
+        let store = WidgetSharedStore(service: "com.theoschmit.estudio.tydb.test.\(UUID().uuidString)")
+        defer { store.clearLiveActivityData() }
+
+        // Nothing written or read yet: every part says so instead of leaving a gap.
+        let empty = store.liveActivityDiagnosticSummary()
+        XCTAssertTrue(empty.contains("write=none"), empty)
+        XCTAssertTrue(empty.contains("read lockScreen=none"), empty)
+        XCTAssertTrue(empty.contains("read expandedIsland=none"), empty)
+
+        // A Lock Screen miss and an island read are both kept, each tagged with the reading process.
+        XCTAssertNil(store.loadLiveActivityImage(for: .lockScreen))
+        let image = makeSyntheticMemeImage(pixelWidth: 300, pixelHeight: 200, label: "ok", accent: .systemBlue)
+        let jpeg = try XCTUnwrap(image.jpegData(compressionQuality: 0.8))
+        store.saveLiveActivityImages(lockScreenJPEG: jpeg, islandJPEG: jpeg)
+        XCTAssertNotNil(store.loadLiveActivityImage(for: .expandedIsland))
+        let diag = store.liveActivityDiagnosticSummary()
+        XCTAssertTrue(diag.contains("read lockScreen=miss(os=-25300)"), diag)
+        XCTAssertTrue(diag.contains("read expandedIsland=ok("), diag)
+        XCTAssertTrue(diag.contains("write lock="), diag)
+        XCTAssertFalse(diag.contains("=none"), diag)
+    }
+
     func testOversizedLegacyImageIsRejectedInsteadOfBlankingLiveActivity() throws {
         let store = WidgetSharedStore(service: "com.theoschmit.estudio.tydb.test.\(UUID().uuidString)")
         defer { store.clearLiveActivityData() }
