@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import Security
 import UIKit
+import os
 
 /// A cached meme item shared between the app, widgets, and Lock Screen Live Activity.
 public struct CachedMeme: Codable, Hashable, Sendable {
@@ -97,6 +98,49 @@ public enum WidgetRefreshInterval: Int, CaseIterable, Identifiable, Sendable {
 
 public typealias WidgetRefreshRate = WidgetRefreshInterval
 
+/// Presentation surface for a Live Activity image, with conservative point and pixel bounds
+/// that stay strictly inside iOS's ActivityKit / Chrono rendering limits on every iPhone.
+public enum LiveActivitySurface: String, CaseIterable, Sendable {
+    case lockScreen
+    case expandedIsland
+
+    /// Maximum rendered media box in points (strictly <= Lock Screen 160pt / Island 120pt).
+    public var maxPointSize: CGSize {
+        switch self {
+        case .lockScreen:     return CGSize(width: 230, height: 156)
+        case .expandedIsland: return CGSize(width: 180, height: 108)
+        }
+    }
+
+    /// Fixed `@3x` scale used when decoding Live Activity JPEGs into `UIImage` so `.size` in
+    /// points never inflates to 1x pixel dimensions.
+    public var scale: CGFloat { 3.0 }
+
+    /// Maximum allowed pixel dimensions (`maxPointSize * scale`).
+    public var maxPixelSize: CGSize {
+        CGSize(
+            width: maxPointSize.width * scale,
+            height: maxPointSize.height * scale
+        )
+    }
+
+    /// Strict iOS presentation bounds in points (used by tests and safety guards).
+    public var presentationLimitPoints: CGSize {
+        switch self {
+        case .lockScreen:     return CGSize(width: 345, height: 160)
+        case .expandedIsland: return CGSize(width: 330, height: 120)
+        }
+    }
+
+    /// Strict iOS presentation bounds in pixels at `@3x`.
+    public var presentationLimitPixels: CGSize {
+        CGSize(
+            width: presentationLimitPoints.width * scale,
+            height: presentationLimitPoints.height * scale
+        )
+    }
+}
+
 /// Shared cross-process store between `tyDB` and `tyDBLive` backed purely by the shared
 /// Keychain access group (`$(AppIdentifierPrefix)com.theoschmit.estudio.tydb`) with
 /// `kSecAttrAccessibleAfterFirstUnlock` so widgets and Lock Screen Live Activities can
@@ -104,9 +148,13 @@ public typealias WidgetRefreshRate = WidgetRefreshInterval
 public final class WidgetSharedStore: @unchecked Sendable {
     public static let shared = WidgetSharedStore()
 
+    private static let logger = Logger(subsystem: "com.theoschmit.estudio.tydb", category: "live-activity")
+
     public static let defaultService = "com.theoschmit.estudio.tydb.widget"
-    public static let liveActivityImageMaxPixels = 900
-    public static let liveActivityImageQuality: CGFloat = 0.82
+    /// Format version 2: dual surface-bounded `@3x` images (Lock Screen <= 690x468px, Island <= 540x324px).
+    /// Bumping this invalidates legacy 900px Keychain images & prefetch files on upgrade.
+    public static let liveActivityImageFormatVersion = 2
+    public static let liveActivityImageQuality: CGFloat = 0.80
 
     private enum Account {
         static let widgetRefreshSeconds = "widget-refresh-seconds"
@@ -114,7 +162,11 @@ public final class WidgetSharedStore: @unchecked Sendable {
         static let memeLiveActivityEnabled = "meme-live-activity-enabled"
         static let liveActivityMeme = "live-activity-meme"
         static let liveActivityImage = "live-activity-image"
+        static let liveActivityIslandImage = "live-activity-island-image"
         static let liveActivityImageVersion = "live-activity-image-version"
+        static let liveActivityFormatVersion = "live-activity-format-version"
+        static let liveActivityWriteDiag = "live-activity-write-diag"
+        static let liveActivityReadDiag = "live-activity-read-diag"
         static let sharedMemeBatch = "shared-meme-batch"
         static let pinnedWidgetMemeId = "pinned-widget-meme-id"
     }
@@ -131,18 +183,18 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public var widgetRefreshSeconds: Int {
         get {
             lock.withLock {
-                if let data = keychainRead(account: Account.widgetRefreshSeconds),
+                if let data = keychainRead(account: Account.widgetRefreshSeconds).data,
                    let str = String(data: data, encoding: .utf8),
                    let value = Int(str),
                    WidgetRefreshInterval(rawValue: value) != nil {
                     return value
                 }
                 // Migrate legacy minute-based setting from v1 so existing users keep their choice.
-                if let legacyData = keychainRead(account: Account.widgetRefreshMinutes),
+                if let legacyData = keychainRead(account: Account.widgetRefreshMinutes).data,
                    let legacyStr = String(data: legacyData, encoding: .utf8),
                    let legacyMinutes = Int(legacyStr) {
                     let migrated = WidgetRefreshInterval.from(minutes: legacyMinutes).rawValue
-                    keychainWrite(Data("\(migrated)".utf8), account: Account.widgetRefreshSeconds)
+                    _ = keychainWrite(Data("\(migrated)".utf8), account: Account.widgetRefreshSeconds)
                     return migrated
                 }
                 return WidgetRefreshInterval.fifteenMinutes.rawValue
@@ -151,7 +203,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
         set {
             let valid = WidgetRefreshInterval.from(seconds: newValue).rawValue
             lock.withLock {
-                keychainWrite(Data("\(valid)".utf8), account: Account.widgetRefreshSeconds)
+                _ = keychainWrite(Data("\(valid)".utf8), account: Account.widgetRefreshSeconds)
             }
         }
     }
@@ -169,7 +221,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public var memeLiveActivityEnabled: Bool {
         get {
             lock.withLock {
-                guard let data = keychainRead(account: Account.memeLiveActivityEnabled),
+                guard let data = keychainRead(account: Account.memeLiveActivityEnabled).data,
                       let str = String(data: data, encoding: .utf8) else {
                     return false
                 }
@@ -178,7 +230,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
         }
         set {
             lock.withLock {
-                keychainWrite(Data((newValue ? "1" : "0").utf8), account: Account.memeLiveActivityEnabled)
+                _ = keychainWrite(Data((newValue ? "1" : "0").utf8), account: Account.memeLiveActivityEnabled)
             }
         }
     }
@@ -188,14 +240,14 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public var liveActivityMeme: CachedMeme? {
         get {
             lock.withLock {
-                guard let data = keychainRead(account: Account.liveActivityMeme) else { return nil }
+                guard let data = keychainRead(account: Account.liveActivityMeme).data else { return nil }
                 return try? JSONDecoder().decode(CachedMeme.self, from: data)
             }
         }
         set {
             lock.withLock {
                 if let newValue, let data = try? JSONEncoder().encode(newValue) {
-                    keychainWrite(data, account: Account.liveActivityMeme)
+                    _ = keychainWrite(data, account: Account.liveActivityMeme)
                 } else {
                     keychainDelete(account: Account.liveActivityMeme)
                 }
@@ -206,7 +258,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public var liveActivityImageVersion: Int {
         get {
             lock.withLock {
-                guard let data = keychainRead(account: Account.liveActivityImageVersion),
+                guard let data = keychainRead(account: Account.liveActivityImageVersion).data,
                       let str = String(data: data, encoding: .utf8),
                       let val = Int(str) else {
                     return 0
@@ -216,49 +268,146 @@ public final class WidgetSharedStore: @unchecked Sendable {
         }
         set {
             lock.withLock {
-                keychainWrite(Data("\(newValue)".utf8), account: Account.liveActivityImageVersion)
+                _ = keychainWrite(Data("\(newValue)".utf8), account: Account.liveActivityImageVersion)
             }
         }
     }
 
+    public var liveActivityFormatVersion: Int {
+        get {
+            lock.withLock {
+                guard let data = keychainRead(account: Account.liveActivityFormatVersion).data,
+                      let str = String(data: data, encoding: .utf8),
+                      let val = Int(str) else {
+                    return 0
+                }
+                return val
+            }
+        }
+        set {
+            lock.withLock {
+                _ = keychainWrite(Data("\(newValue)".utf8), account: Account.liveActivityFormatVersion)
+            }
+        }
+    }
+
+    /// Saves surface-sized Lock Screen and Expanded Dynamic Island JPEGs to Keychain,
+    /// records a compact diagnostic line (dimensions, bytes, Keychain OSStatus — no private data),
+    /// and returns the incremented `imageVersion`.
     @discardableResult
-    public func saveLiveActivityImageData(_ jpegData: Data) -> Int {
+    public func saveLiveActivityImages(lockScreenJPEG: Data, islandJPEG: Data) -> Int {
         lock.withLock {
-            // Single fixed key ("live-activity-image") so replacing automatically overwrites old image.
-            keychainWrite(jpegData, account: Account.liveActivityImage)
+            let lockStatus = keychainWrite(lockScreenJPEG, account: Account.liveActivityImage)
+            let islandStatus = keychainWrite(islandJPEG, account: Account.liveActivityIslandImage)
+            _ = keychainWrite(
+                Data("\(Self.liveActivityImageFormatVersion)".utf8),
+                account: Account.liveActivityFormatVersion
+            )
+
+            let lockDims = Self.pixelDimensions(of: lockScreenJPEG)
+            let islandDims = Self.pixelDimensions(of: islandJPEG)
+            let lockScale = LiveActivitySurface.lockScreen.scale
+            let islandScale = LiveActivitySurface.expandedIsland.scale
+            let ts = Self.diagTimestamp()
+            let line = "\(ts) write lock=\(lockDims.w)x\(lockDims.h)px(\(Int(round(Double(lockDims.w) / lockScale)))x\(Int(round(Double(lockDims.h) / lockScale)))pt@3x,\(lockScreenJPEG.count)B,os=\(lockStatus)) island=\(islandDims.w)x\(islandDims.h)px(\(Int(round(Double(islandDims.w) / islandScale)))x\(Int(round(Double(islandDims.h) / islandScale)))pt@3x,\(islandJPEG.count)B,os=\(islandStatus))"
+            Self.logger.info("\(line, privacy: .public)")
+            _ = keychainWrite(Data(line.utf8), account: Account.liveActivityWriteDiag)
+
             let nextVersion: Int
-            if let data = keychainRead(account: Account.liveActivityImageVersion),
+            if let data = keychainRead(account: Account.liveActivityImageVersion).data,
                let str = String(data: data, encoding: .utf8),
                let cur = Int(str) {
                 nextVersion = cur + 1
             } else {
                 nextVersion = 1
             }
-            keychainWrite(Data("\(nextVersion)".utf8), account: Account.liveActivityImageVersion)
+            _ = keychainWrite(Data("\(nextVersion)".utf8), account: Account.liveActivityImageVersion)
             return nextVersion
         }
     }
 
-    public func loadLiveActivityImageData() -> Data? {
-        lock.withLock {
-            keychainRead(account: Account.liveActivityImage)
+    @discardableResult
+    public func saveLiveActivityImageData(_ jpegData: Data) -> Int {
+        // Convenience overload: downsamples the given JPEG for Expanded Dynamic Island too
+        // so both surfaces stay strictly within bounds.
+        let islandJPEG = Self.downsampleForLiveActivity(data: jpegData, surface: .expandedIsland)?.jpeg ?? jpegData
+        return saveLiveActivityImages(lockScreenJPEG: jpegData, islandJPEG: islandJPEG)
+    }
+
+    public func loadLiveActivityImageData(for surface: LiveActivitySurface = .lockScreen) -> Data? {
+        let account = surface == .lockScreen ? Account.liveActivityImage : Account.liveActivityIslandImage
+        return lock.withLock {
+            keychainRead(account: account).data
         }
     }
 
-    public func loadLiveActivityImage() -> UIImage? {
-        guard let data = loadLiveActivityImageData() else { return nil }
-        return UIImage(data: data)
+    /// Loads the Live Activity image for the requested surface at `@3x` scale so `.size` in points
+    /// matches the drawn box rather than raw 1x pixel dimensions.
+    /// Returns `nil` (triggering the title+Reroll fallback) if missing or if an oversized legacy
+    /// image exceeds the surface's presentation limit.
+    public func loadLiveActivityImage(for surface: LiveActivitySurface = .lockScreen) -> UIImage? {
+        let account = surface == .lockScreen ? Account.liveActivityImage : Account.liveActivityIslandImage
+        return lock.withLock {
+            let result = keychainRead(account: account)
+            let ts = Self.diagTimestamp()
+            guard let data = result.data else {
+                let line = "\(ts) read \(surface.rawValue)=miss(os=\(result.status))"
+                Self.logger.notice("\(line, privacy: .public)")
+                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+                return nil
+            }
+            guard let image = UIImage(data: data, scale: surface.scale) else {
+                let line = "\(ts) read \(surface.rawValue)=decode-fail(\(data.count)B,os=\(result.status))"
+                Self.logger.error("\(line, privacy: .public)")
+                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+                return nil
+            }
+            let pxW = image.cgImage?.width ?? Int(round(image.size.width * image.scale))
+            let pxH = image.cgImage?.height ?? Int(round(image.size.height * image.scale))
+            let ptW = image.size.width
+            let ptH = image.size.height
+            let maxPx = surface.presentationLimitPixels
+            let maxPt = surface.presentationLimitPoints
+            if CGFloat(pxW) > maxPx.width || CGFloat(pxH) > maxPx.height
+                || ptW > maxPt.width || ptH > maxPt.height {
+                let line = "\(ts) read \(surface.rawValue)=rejected-oversized(\(pxW)x\(pxH)px,\(Int(round(ptW)))x\(Int(round(ptH)))pt@\(Int(image.scale))x,\(data.count)B,os=\(result.status))"
+                Self.logger.error("\(line, privacy: .public)")
+                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+                return nil
+            }
+            let line = "\(ts) read \(surface.rawValue)=ok(\(pxW)x\(pxH)px,\(Int(round(ptW)))x\(Int(round(ptH)))pt@\(Int(image.scale))x,\(data.count)B,os=\(result.status))"
+            Self.logger.info("\(line, privacy: .public)")
+            _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+            return image
+        }
+    }
+
+    public func liveActivityDiagnosticSummary() -> String {
+        lock.withLock {
+            let fmt = keychainRead(account: Account.liveActivityFormatVersion).data
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "0"
+            let writeDiag = keychainRead(account: Account.liveActivityWriteDiag).data
+                .flatMap { String(data: $0, encoding: .utf8) }
+            let readDiag = keychainRead(account: Account.liveActivityReadDiag).data
+                .flatMap { String(data: $0, encoding: .utf8) }
+            var parts = ["fmt=v\(fmt)"]
+            if let writeDiag { parts.append(writeDiag) }
+            if let readDiag { parts.append(readDiag) }
+            return parts.joined(separator: " | ")
+        }
     }
 
     public func deleteLiveActivityImage() {
         lock.withLock {
             keychainDelete(account: Account.liveActivityImage)
+            keychainDelete(account: Account.liveActivityIslandImage)
         }
     }
 
     public func clearLiveActivityData() {
         lock.withLock {
             keychainDelete(account: Account.liveActivityImage)
+            keychainDelete(account: Account.liveActivityIslandImage)
             keychainDelete(account: Account.liveActivityMeme)
         }
     }
@@ -268,7 +417,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public var sharedMemeBatch: [CachedMeme] {
         get {
             lock.withLock {
-                guard let data = keychainRead(account: Account.sharedMemeBatch),
+                guard let data = keychainRead(account: Account.sharedMemeBatch).data,
                       let memes = try? JSONDecoder().decode([CachedMeme].self, from: data) else {
                     return []
                 }
@@ -280,7 +429,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
                 if newValue.isEmpty {
                     keychainDelete(account: Account.sharedMemeBatch)
                 } else if let data = try? JSONEncoder().encode(newValue) {
-                    keychainWrite(data, account: Account.sharedMemeBatch)
+                    _ = keychainWrite(data, account: Account.sharedMemeBatch)
                 }
             }
         }
@@ -289,7 +438,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public var pinnedWidgetMemeId: String? {
         get {
             lock.withLock {
-                guard let data = keychainRead(account: Account.pinnedWidgetMemeId),
+                guard let data = keychainRead(account: Account.pinnedWidgetMemeId).data,
                       let str = String(data: data, encoding: .utf8),
                       !str.isEmpty else {
                     return nil
@@ -300,7 +449,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
         set {
             lock.withLock {
                 if let newValue, !newValue.isEmpty {
-                    keychainWrite(Data(newValue.utf8), account: Account.pinnedWidgetMemeId)
+                    _ = keychainWrite(Data(newValue.utf8), account: Account.pinnedWidgetMemeId)
                 } else {
                     keychainDelete(account: Account.pinnedWidgetMemeId)
                 }
@@ -308,35 +457,117 @@ public final class WidgetSharedStore: @unchecked Sendable {
         }
     }
 
-    // MARK: - Downsampling helper
+    // MARK: - Downsampling helpers
 
-    public static func downsampleToJPEG(
+    /// Downsamples image data so that the resulting JPEG fits strictly inside `surface.maxPixelSize`
+    /// (both width AND height, preserving aspect ratio with zero cropping and applying EXIF orientation).
+    public static func downsampleForLiveActivity(
         data: Data,
-        maxPixelSize: Int = liveActivityImageMaxPixels,
+        surface: LiveActivitySurface,
         quality: CGFloat = liveActivityImageQuality
-    ) -> (jpeg: Data, aspectRatio: Double)? {
+    ) -> (jpeg: Data, aspectRatio: Double, pixelWidth: Int, pixelHeight: Int)? {
+        let maxW = Int(surface.maxPixelSize.width)
+        let maxH = Int(surface.maxPixelSize.height)
+        return downsampleToFitBox(data: data, maxWidth: maxW, maxHeight: maxH, quality: quality)
+    }
+
+    /// Downsamples image data to fit strictly inside `maxWidth × maxHeight` pixels (uncropped).
+    public static func downsampleToFitBox(
+        data: Data,
+        maxWidth: Int,
+        maxHeight: Int,
+        quality: CGFloat = liveActivityImageQuality
+    ) -> (jpeg: Data, aspectRatio: Double, pixelWidth: Int, pixelHeight: Int)? {
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
             return nil
         }
+
+        // Read oriented source dimensions to compute exact fitted longest edge.
+        let (srcW, srcH) = orientedPixelDimensions(of: source)
+        let targetMaxEdge: Int
+        if srcW > 0, srcH > 0 {
+            let scale = min(Double(maxWidth) / Double(srcW), Double(maxHeight) / Double(srcH), 1.0)
+            let fitW = max(1, Int(floor(Double(srcW) * scale)))
+            let fitH = max(1, Int(floor(Double(srcH) * scale)))
+            targetMaxEdge = max(fitW, fitH)
+        } else {
+            targetMaxEdge = min(maxWidth, maxHeight)
+        }
+
         let thumbnailOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: targetMaxEdge,
             kCGImageSourceShouldCacheImmediately: true
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+        guard var cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
             return nil
         }
+
+        // Hard clamp in case ImageIO rounded 1px above either bound.
+        if cgImage.width > maxWidth || cgImage.height > maxHeight {
+            let clampScale = min(Double(maxWidth) / Double(cgImage.width), Double(maxHeight) / Double(cgImage.height))
+            let clampedW = max(1, min(maxWidth, Int(floor(Double(cgImage.width) * clampScale))))
+            let clampedH = max(1, min(maxHeight, Int(floor(Double(cgImage.height) * clampScale))))
+            if let resized = redrawCGImage(cgImage, width: clampedW, height: clampedH) {
+                cgImage = resized
+            }
+        }
+
         let aspect = cgImage.height > 0 ? Double(cgImage.width) / Double(cgImage.height) : 1.0
-        let uiImage = UIImage(cgImage: cgImage)
+        let uiImage = UIImage(cgImage: cgImage, scale: 1.0, orientation: .up)
         guard let jpeg = uiImage.jpegData(compressionQuality: quality) else { return nil }
-        return (jpeg, aspect)
+        return (jpeg, aspect, cgImage.width, cgImage.height)
+    }
+
+    private static func orientedPixelDimensions(of source: CGImageSource) -> (Int, Int) {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int else {
+            return (0, 0)
+        }
+        let orientation = (props[kCGImagePropertyOrientation] as? Int) ?? 1
+        // EXIF orientations 5..8 rotate 90°/270° and swap width & height.
+        if (5...8).contains(orientation) {
+            return (h, w)
+        }
+        return (w, h)
+    }
+
+    private static func redrawCGImage(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
+    }
+
+    private static func pixelDimensions(of data: Data) -> (w: Int, h: Int) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return (0, 0) }
+        return orientedPixelDimensions(of: source)
+    }
+
+    private static func diagTimestamp() -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f.string(from: Date())
     }
 
     // MARK: - Keychain primitives (matches ShareQueue.swift pattern)
 
-    private func keychainWrite(_ data: Data, account: String) {
+    @discardableResult
+    private func keychainWrite(_ data: Data, account: String) -> OSStatus {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -346,10 +577,10 @@ public final class WidgetSharedStore: @unchecked Sendable {
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil)
     }
 
-    private func keychainRead(account: String) -> Data? {
+    private func keychainRead(account: String) -> (data: Data?, status: OSStatus) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -359,7 +590,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
         ]
         var ref: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &ref)
-        return status == errSecSuccess ? (ref as? Data) : nil
+        return (status == errSecSuccess ? (ref as? Data) : nil, status)
     }
 
     private func keychainDelete(account: String) {
