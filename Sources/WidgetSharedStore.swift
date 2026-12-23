@@ -167,6 +167,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
         static let liveActivityFormatVersion = "live-activity-format-version"
         static let liveActivityWriteDiag = "live-activity-write-diag"
         static let liveActivityReadDiag = "live-activity-read-diag"
+        static let liveActivityReadDiagIsland = "live-activity-read-diag-island"
         static let sharedMemeBatch = "shared-meme-batch"
         static let pinnedWidgetMemeId = "pinned-widget-meme-id"
     }
@@ -310,8 +311,19 @@ public final class WidgetSharedStore: @unchecked Sendable {
             let islandScale = LiveActivitySurface.expandedIsland.scale
             let ts = Self.diagTimestamp()
             let line = "\(ts) write lock=\(lockDims.w)x\(lockDims.h)px(\(Int(round(Double(lockDims.w) / lockScale)))x\(Int(round(Double(lockDims.h) / lockScale)))pt@3x,\(lockScreenJPEG.count)B,os=\(lockStatus)) island=\(islandDims.w)x\(islandDims.h)px(\(Int(round(Double(islandDims.w) / islandScale)))x\(Int(round(Double(islandDims.h) / islandScale)))pt@3x,\(islandJPEG.count)B,os=\(islandStatus))"
-            Self.logger.info("\(line, privacy: .public)")
-            _ = keychainWrite(Data(line.utf8), account: Account.liveActivityWriteDiag)
+            // A half-written pair would show a stale image beside a new title, so a failed write
+            // clears both and the activity renders the placeholder; the line says why.
+            let failed = lockStatus != errSecSuccess || islandStatus != errSecSuccess
+            if failed {
+                keychainDelete(account: Account.liveActivityImage)
+                keychainDelete(account: Account.liveActivityIslandImage)
+                let failedLine = line + " FAILED"
+                Self.logger.error("\(failedLine, privacy: .public)")
+                _ = keychainWrite(Data(failedLine.utf8), account: Account.liveActivityWriteDiag)
+            } else {
+                Self.logger.info("\(line, privacy: .public)")
+                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityWriteDiag)
+            }
 
             let nextVersion: Int
             if let data = keychainRead(account: Account.liveActivityImageVersion).data,
@@ -347,19 +359,22 @@ public final class WidgetSharedStore: @unchecked Sendable {
     /// image exceeds the surface's presentation limit.
     public func loadLiveActivityImage(for surface: LiveActivitySurface = .lockScreen) -> UIImage? {
         let account = surface == .lockScreen ? Account.liveActivityImage : Account.liveActivityIslandImage
+        // One slot per surface so a Lock Screen read and an island read never overwrite each other,
+        // and each line names the process that read (the Live extension should be "live").
+        let diagAccount = surface == .lockScreen ? Account.liveActivityReadDiag : Account.liveActivityReadDiagIsland
         return lock.withLock {
             let result = keychainRead(account: account)
-            let ts = Self.diagTimestamp()
+            let ts = "\(Self.diagTimestamp()) \(Self.processTag)"
             guard let data = result.data else {
                 let line = "\(ts) read \(surface.rawValue)=miss(os=\(result.status))"
                 Self.logger.notice("\(line, privacy: .public)")
-                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+                _ = keychainWrite(Data(line.utf8), account: diagAccount)
                 return nil
             }
             guard let image = UIImage(data: data, scale: surface.scale) else {
                 let line = "\(ts) read \(surface.rawValue)=decode-fail(\(data.count)B,os=\(result.status))"
                 Self.logger.error("\(line, privacy: .public)")
-                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+                _ = keychainWrite(Data(line.utf8), account: diagAccount)
                 return nil
             }
             let pxW = image.cgImage?.width ?? Int(round(image.size.width * image.scale))
@@ -372,15 +387,18 @@ public final class WidgetSharedStore: @unchecked Sendable {
                 || ptW > maxPt.width || ptH > maxPt.height {
                 let line = "\(ts) read \(surface.rawValue)=rejected-oversized(\(pxW)x\(pxH)px,\(Int(round(ptW)))x\(Int(round(ptH)))pt@\(Int(image.scale))x,\(data.count)B,os=\(result.status))"
                 Self.logger.error("\(line, privacy: .public)")
-                _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+                _ = keychainWrite(Data(line.utf8), account: diagAccount)
                 return nil
             }
             let line = "\(ts) read \(surface.rawValue)=ok(\(pxW)x\(pxH)px,\(Int(round(ptW)))x\(Int(round(ptH)))pt@\(Int(image.scale))x,\(data.count)B,os=\(result.status))"
             Self.logger.info("\(line, privacy: .public)")
-            _ = keychainWrite(Data(line.utf8), account: Account.liveActivityReadDiag)
+            _ = keychainWrite(Data(line.utf8), account: diagAccount)
             return image
         }
     }
+
+    /// The last component of the bundle id: "tydb" for the app, "live" for the Live Activity extension.
+    private static let processTag = Bundle.main.bundleIdentifier?.split(separator: ".").last.map(String.init) ?? "?"
 
     public func liveActivityDiagnosticSummary() -> String {
         lock.withLock {
@@ -390,10 +408,18 @@ public final class WidgetSharedStore: @unchecked Sendable {
                 .flatMap { String(data: $0, encoding: .utf8) }
             let readDiag = keychainRead(account: Account.liveActivityReadDiag).data
                 .flatMap { String(data: $0, encoding: .utf8) }
-            var parts = ["fmt=v\(fmt)"]
-            if let writeDiag { parts.append(writeDiag) }
-            if let readDiag { parts.append(readDiag) }
-            return parts.joined(separator: " | ")
+            let islandReadDiag = keychainRead(account: Account.liveActivityReadDiagIsland).data
+                .flatMap { String(data: $0, encoding: .utf8) }
+            // A missing read line has two causes the report cannot separate: the extension never
+            // rendered, or it read but could not write its line to the shared Keychain (which itself
+            // points at Keychain access). Say so rather than leave a silent gap.
+            let none = "none (not rendered, or the extension cannot write the shared Keychain)"
+            return [
+                "fmt=v\(fmt)",
+                writeDiag ?? "write=none",
+                readDiag ?? "read lockScreen=\(none)",
+                islandReadDiag ?? "read expandedIsland=\(none)",
+            ].joined(separator: " | ")
         }
     }
 

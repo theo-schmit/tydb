@@ -122,8 +122,8 @@ enum LiveActivityMediaLayout {
 }
 
 /// Plain-black left-media card shared by the Lock Screen and Expanded Dynamic Island.
-/// Draws at most ONE `UIImage` (no blurred duplicate) and always renders title + `tyDB` + Reroll
-/// even when the image is missing.
+/// Draws at most ONE `UIImage` (no blurred duplicate). Media (or a placeholder when the image is
+/// missing) is always on the left; title + `tyDB` + Reroll always on the right.
 struct LiveActivityLeftMediaCard: View {
     let image: UIImage?
     let isVideo: Bool
@@ -138,42 +138,45 @@ struct LiveActivityLeftMediaCard: View {
         ZStack {
             Color.black
 
-            if let image {
-                GeometryReader { geo in
-                    let media = LiveActivityMediaLayout.mediaSize(
-                        imageAspect: image.aspect,
-                        totalWidth: geo.size.width,
-                        totalHeight: geo.size.height,
-                        minRightWidth: minRightWidth
-                    )
+            GeometryReader { geo in
+                // A missing image keeps the same left-media layout with a square placeholder,
+                // so the title never jumps to the left edge.
+                let media = LiveActivityMediaLayout.mediaSize(
+                    imageAspect: image?.aspect ?? 1,
+                    totalWidth: geo.size.width,
+                    totalHeight: geo.size.height,
+                    minRightWidth: minRightWidth
+                )
 
-                    HStack(spacing: 0) {
-                        // Left: media flush to left edge, uncropped, vertically centered if wide.
-                        ZStack {
-                            Color.black
-                            Image(uiImage: image)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: media.width, height: media.height)
-                                .overlay(alignment: .bottomLeading) {
-                                    if isVideo {
-                                        PlayBadge()
-                                            .padding(8)
-                                    }
-                                }
-                                .contentTransition(.identity)
-                                .transaction { $0.animation = nil }
+                HStack(spacing: 0) {
+                    // Left: media flush to left edge, uncropped, vertically centered if wide.
+                    ZStack {
+                        Color.black
+                        Group {
+                            if let image {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                            } else {
+                                LiveActivityMediaPlaceholder(isVideo: isVideo)
+                            }
                         }
-                        .frame(width: media.width, height: geo.size.height)
-
-                        // Right: title (as many lines as fit), small tyDB label, bottom-right Reroll.
-                        rightPanel
+                        .frame(width: media.width, height: media.height)
+                        .overlay(alignment: .bottomLeading) {
+                            if isVideo && image != nil {
+                                PlayBadge()
+                                    .padding(8)
+                            }
+                        }
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                     }
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                    .frame(width: media.width, height: geo.size.height)
+
+                    // Right: title (as many lines as fit), small tyDB label, bottom-right Reroll.
+                    rightPanel
                 }
-            } else {
-                // Missing-image fallback: still renders title, tyDB, and Reroll — never an empty card.
-                rightPanel
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity)
@@ -210,6 +213,20 @@ struct LiveActivityLeftMediaCard: View {
         .padding(.top, 10)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// Stand-in for the meme when its thumbnail could not be read: a dim tile with the media glyph.
+struct LiveActivityMediaPlaceholder: View {
+    let isVideo: Bool
+
+    var body: some View {
+        ZStack {
+            Color.white.opacity(0.08)
+            Image(systemName: isVideo ? "play.rectangle" : "photo")
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(.white.opacity(0.35))
+        }
     }
 }
 
