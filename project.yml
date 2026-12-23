@@ -17,6 +17,7 @@ targets:
     sources:
       - path: Sources
       - Resources
+      - LiveActivity/MemeWidgetStore.swift
     dependencies:
       - target: tyDBShare
       - target: tyDBLive
@@ -45,11 +46,15 @@ targets:
     sources:
       - LiveActivity
       - Sources/DownloadActivity.swift
+      - Sources/WidgetSharedStore.swift
+      - Sources/MemeActivity.swift
+      - Sources/MemeRerollIntent.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.live
         TARGETED_DEVICE_FAMILY: "1"
         INFOPLIST_FILE: LiveActivity/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/Live.entitlements
   tyDBShare:
     type: app-extension
     platform: iOS

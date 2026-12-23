@@ -2,31 +2,8 @@ import Foundation
 import ImageIO
 import UIKit
 
-struct CachedMeme: Codable, Hashable, Sendable {
-    enum MediaType: String, Codable, Sendable {
-        case video
-        case image
-    }
-
-    let id: String
-    let title: String
-    let mediaType: MediaType
-    let thumbnailUrl: String
-    let url: String
-    let aspectRatio: Double
-
-    static let sample = CachedMeme(
-        id: "000000",
-        title: "A meme from the library, loading now",
-        mediaType: .image,
-        thumbnailUrl: "",
-        url: "https://memes.marcomiralles.com/",
-        aspectRatio: 1.0
-    )
-}
-
-final class MemeWidgetStore: @unchecked Sendable {
-    static let shared = MemeWidgetStore()
+public final class MemeWidgetStore: @unchecked Sendable {
+    public static let shared = MemeWidgetStore()
 
     private static let apiBaseURL = "https://memes.marcomiralles.com/api/widget"
     private static let userAgent = "tyDB-iOS/1"
@@ -38,7 +15,7 @@ final class MemeWidgetStore: @unchecked Sendable {
     private let userDefaults: UserDefaults
     private let session: URLSession
 
-    init(
+    public init(
         cacheDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard,
         session: URLSession = .shared
@@ -56,7 +33,7 @@ final class MemeWidgetStore: @unchecked Sendable {
 
     // MARK: - Persistence
 
-    func loadCachedMemes() -> [CachedMeme] {
+    public func loadCachedMemes() -> [CachedMeme] {
         guard let data = userDefaults.data(forKey: Self.defaultsKey),
               let memes = try? JSONDecoder().decode([CachedMeme].self, from: data) else {
             return []
@@ -64,24 +41,24 @@ final class MemeWidgetStore: @unchecked Sendable {
         return memes
     }
 
-    func saveCachedMemes(_ memes: [CachedMeme]) {
+    public func saveCachedMemes(_ memes: [CachedMeme]) {
         guard let data = try? JSONEncoder().encode(memes) else { return }
         userDefaults.set(data, forKey: Self.defaultsKey)
     }
 
-    func imageURL(for id: String) -> URL {
+    public func imageURL(for id: String) -> URL {
         let safeID = id.replacingOccurrences(of: "/", with: "_")
         return cacheDirectory.appendingPathComponent("\(safeID).jpg")
     }
 
-    func loadImage(for id: String) -> UIImage? {
+    public func loadImage(for id: String) -> UIImage? {
         let path = imageURL(for: id).path
         return UIImage(contentsOfFile: path)
     }
 
     // MARK: - Network + Cache
 
-    func fetchBatch(count: Int = 8) async throws -> [CachedMeme] {
+    public func fetchBatch(count: Int = 8) async throws -> [CachedMeme] {
         guard let url = URL(string: "\(Self.apiBaseURL)?count=\(count)") else {
             throw URLError(.badURL)
         }
@@ -123,6 +100,7 @@ final class MemeWidgetStore: @unchecked Sendable {
         }
 
         saveCachedMemes(cachedMemes)
+        WidgetSharedStore.shared.sharedMemeBatch = cachedMemes
         cleanupStaleImages(keeping: Set(cachedMemes.map(\.id)))
         return cachedMemes
     }

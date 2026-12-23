@@ -214,7 +214,7 @@ struct ShareExtensionSheet: View {
         switch status {
         case .uploaded: return .green
         case .uploading, .downloading, .queued: return .blue
-        case .waitingForDestination, .needsResolver: return .orange
+        case .waitingForDestination, .needsResolver, .linkOnly: return .orange
         case .failed: return .red
         }
     }

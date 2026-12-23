@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -28,7 +29,7 @@ struct MemeWidgetEntryView: View {
                 }
             }
             .redacted(reason: p ? .placeholder : [])
-            .accessibilityElement(children: .ignore)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel(p ? "Loading" : "\(meme.title), \(meme.mediaType.rawValue)")
         } else {
             EmptyStateView(family: family)
@@ -44,14 +45,22 @@ struct SmallMemeView: View {
     let isPlaceholder: Bool
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack {
             if image == nil && !isPlaceholder {
                 SmallTitleCard(meme: meme)
             } else {
                 MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 8, radius: 12)
             }
+        }
+        .overlay(alignment: .bottomLeading) {
             if meme.mediaType == .video && !isPlaceholder && image != nil {
                 PlayBadge().padding(8)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !isPlaceholder {
+                WidgetRerollButton(style: .badge)
+                    .padding(8)
             }
         }
     }
@@ -114,7 +123,13 @@ struct MediumMemeView: View {
                     .lineLimit(3)
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 8)
-                MetaLine(meme: meme, showsType: false)
+                HStack(spacing: 6) {
+                    MetaLine(meme: meme, showsType: false)
+                    Spacer(minLength: 4)
+                    if !isPlaceholder {
+                        WidgetRerollButton(style: .inline)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
@@ -140,10 +155,13 @@ struct LargeMemeView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(ink.primary)
                     .lineLimit(2)
-                HStack {
+                HStack(spacing: 8) {
                     Wordmark()
                     Spacer()
                     MetaLine(meme: meme, showsType: true)
+                    if !isPlaceholder {
+                        WidgetRerollButton(style: .inline)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,6 +271,43 @@ struct PlayBadge: View {
             .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
             .widgetAccentable()
             .accessibilityHidden(true)
+    }
+}
+
+struct WidgetRerollButton: View {
+    enum Style {
+        /// Small widget: subtle 22pt circular translucent badge at top-right.
+        case badge
+        /// Medium / Large widget: subtle inline icon in the text/footer row (zero image overlap).
+        case inline
+    }
+
+    let style: Style
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(intent: RerollWidgetMemeIntent()) {
+            switch style {
+            case .badge:
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(.black.opacity(0.52)))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.5))
+                    .widgetAccentable()
+            case .inline:
+                let ink = Ink(scheme)
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ink.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(ink.hairline))
+                    .widgetAccentable()
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reroll meme")
     }
 }
 

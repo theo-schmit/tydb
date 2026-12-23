@@ -79,7 +79,7 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(queueBtn.waitForExistence(timeout: 15))
         queueBtn.tap()
 
-        XCTAssertTrue(app.navigationBars["Share Queue"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["tyDB"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Failed"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["webhookURLField"].exists)
         XCTAssertTrue(app.textFields["resolverURLField"].exists)

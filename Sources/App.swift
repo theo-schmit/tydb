@@ -59,6 +59,9 @@ struct tyDBApp: App {
                     guard phase == .active else { return }
                     SaveManager.shared.becameActive()
                     Task {
+                        await MemeLiveActivityManager.shared.ensureRunningIfEnabled()
+                    }
+                    Task {
                         // Uploads wait their turn: at launch the connection belongs to the first video.
                         if !launched { launched = true; try? await Task.sleep(for: .seconds(4)) }
                         await ShareQueue.shared.processPending()
@@ -91,33 +94,22 @@ struct WebScreen: View {
             #endif
         }
         .overlay(alignment: .bottomTrailing) {
-            Button {
-                queue.reload()
-                showShareQueue = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "tray.and.arrow.up.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                    if queue.pendingCount > 0 {
-                        Text("\(queue.pendingCount)")
-                            .font(.caption2.monospacedDigit().bold())
-                    }
+            if !model.isImmersive {
+                MenuTriggerButton(
+                    pendingCount: queue.pendingCount,
+                    hasFailed: queue.hasFailedItems
+                ) {
+                    queue.reload()
+                    showShareQueue = true
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.trailing, 16)
+                .padding(.bottom, 28)
+                .transition(.opacity)
             }
-            .accessibilityIdentifier("shareQueueButton")
-            .padding(.trailing, 16)
-            .padding(.bottom, 28)
-            .opacity(model.isImmersive ? 0 : 1)
-            .allowsHitTesting(!model.isImmersive)
-            .accessibilityHidden(model.isImmersive)
-            .animation(.easeOut(duration: 0.15), value: model.isImmersive)
         }
-                .sheet(isPresented: $showShareQueue) {
-            ShareQueueSheet()
+        .animation(.easeOut(duration: 0.15), value: model.isImmersive)
+        .sheet(isPresented: $showShareQueue) {
+            MenuSheet(webView: model.webView)
         }
         // Universal links (https://memes.marcomiralles.com/...) arrive as a browsing-web activity and, in SwiftUI,
         // also through onOpenURL; both load the exact URL, cold launch or already running.
@@ -131,105 +123,51 @@ struct WebScreen: View {
     }
 }
 
-struct ShareQueueSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
-    private var queue = ShareQueue.shared
+struct MenuTriggerButton: View {
+    let pendingCount: Int
+    let hasFailed: Bool
+    let action: () -> Void
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    if queue.items.isEmpty {
-                        Text("No shared items yet. Share any image, video, or link to tyDB from the iOS share sheet.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(queue.items) { item in
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack {
-                                    Text(item.title)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(item.status.label)
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(statusColor(item.status).opacity(0.2), in: Capsule())
-                                        .foregroundStyle(statusColor(item.status))
-                                        .accessibilityIdentifier("status-\(item.title)")
-                                }
-                                if let detail = item.statusDetail {
-                                    Text(detail)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .onDelete { offsets in
-                            let ids = offsets.map { queue.items[$0].id }
-                            for id in ids { queue.remove(id: id) }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("Share Queue (\(queue.items.count))")
-                        Spacer()
-                        if !queue.items.isEmpty {
-                            Button("Retry All") {
-                                Task { await queue.processPending() }
-                            }
-                            .font(.caption)
-                            .accessibilityIdentifier("retryQueueButton")
-                        }
-                    }
-                }
-
-                Section {
-                    TextField("Custom Link Resolver URL (optional)", text: $resolverURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .accessibilityIdentifier("resolverURLField")
-                    Button("Save & Retry Queue") {
-                        queue.saveConfig(IngestConfig(resolverEndpointURL: resolverURL))
-                        Task { await queue.processPending() }
-                    }
-                    .accessibilityIdentifier("saveDestinationButton")
-                } header: {
-                    Text("Link Resolver")
-                } footer: {
-                    Text("Shared links resolve media automatically and fall back to posting the plain link if resolving fails. Leave blank to use the built-in resolver.")
-                }
-
-                if queue.items.contains(where: { $0.status == .uploaded }) {
-                    Section {
-                        Button("Clear Uploaded Items", role: .destructive) {
-                            queue.clearCompleted()
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Share Queue")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("closeQueueButton")
-                }
-            }
+        Button(action: action) {
+            buttonLabel
         }
-        .preferredColorScheme(.dark)
+        .buttonStyle(.plain)
+        .contentShape(Capsule())
+        .accessibilityIdentifier("shareQueueButton")
+        .accessibilityLabel("tyDB Menu")
     }
 
-    private func statusColor(_ status: ShareItem.Status) -> Color {
-        switch status {
-        case .uploaded: return .green
-        case .uploading, .downloading, .queued: return .blue
-        case .waitingForDestination, .needsResolver: return .orange
-        case .failed: return .red
+    @ViewBuilder
+    private var buttonLabel: some View {
+        let content = HStack(spacing: 5) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+            if pendingCount > 0 {
+                Text("\(pendingCount)")
+                    .font(.caption2.monospacedDigit().bold())
+            }
+        }
+        .foregroundStyle(.white.opacity(0.92))
+        .padding(.horizontal, pendingCount > 0 ? 11 : 10)
+        .frame(minWidth: 36, minHeight: 36)
+        .overlay(alignment: .topTrailing) {
+            if hasFailed {
+                Circle()
+                    .fill(.red)
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().strokeBorder(.black.opacity(0.6), lineWidth: 1))
+                    .offset(x: 1, y: -1)
+                    .accessibilityIdentifier("menuFailedDot")
+            }
+        }
+
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
         }
     }
 }

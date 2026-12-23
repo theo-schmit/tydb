@@ -1,0 +1,285 @@
+import ActivityKit
+import SwiftUI
+import UIKit
+import WebKit
+import WidgetKit
+
+/// Native bottom sheet opened from the bottom-right menu button.
+/// Combines Share Queue, Widget refresh rate, Lock Screen meme Live Activity toggle, and Send Feedback.
+struct MenuSheet: View {
+    let webView: WKWebView?
+
+    init(webView: WKWebView?) {
+        self.webView = webView
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
+    @State private var refreshRate: WidgetRefreshRate = WidgetSharedStore.shared.widgetRefreshRate
+    @State private var liveActivityEnabled: Bool = false
+    @State private var activitiesAuthorized: Bool = true
+    @State private var liveActivityBusy: Bool = false
+    @State private var liveActivityError: String?
+
+    private var queue = ShareQueue.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                shareQueueSection
+                linkResolverSection
+                widgetSection
+                lockScreenSection
+                moreSection
+            }
+            .navigationTitle("tyDB")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("closeQueueButton")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
+        .onAppear {
+            syncLiveActivityState()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                syncLiveActivityState()
+            }
+        }
+    }
+
+    // MARK: - Section 1: Share Queue
+
+    private var shareQueueSection: some View {
+        Section {
+            if queue.items.isEmpty {
+                Text("No shared items yet. Share any image, video, or link to tyDB from the iOS share sheet.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(queue.items) { item in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(item.title)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(item.status.label)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(statusColor(item.status).opacity(0.2), in: Capsule())
+                                .foregroundStyle(statusColor(item.status))
+                                .accessibilityIdentifier("status-\(item.title)")
+                        }
+                        if let detail = item.statusDetail {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onDelete { offsets in
+                    let ids = offsets.map { queue.items[$0].id }
+                    for id in ids { queue.remove(id: id) }
+                }
+            }
+
+            if queue.items.contains(where: { $0.status == .uploaded || $0.status == .linkOnly }) {
+                Button("Clear Uploaded Items", role: .destructive) {
+                    queue.clearCompleted()
+                }
+            }
+        } header: {
+            HStack {
+                Text("Share Queue (\(queue.items.count))")
+                Spacer()
+                if !queue.items.isEmpty {
+                    Button("Retry All") {
+                        Task { await queue.processPending(retryLinkOnly: true) }
+                    }
+                    .font(.caption)
+                    .accessibilityIdentifier("retryQueueButton")
+                }
+            }
+        }
+    }
+
+    private var linkResolverSection: some View {
+        Section {
+            TextField("Custom Link Resolver URL (optional)", text: $resolverURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .accessibilityIdentifier("resolverURLField")
+            Button("Save & Retry Queue") {
+                queue.saveConfig(IngestConfig(resolverEndpointURL: resolverURL))
+                Task { await queue.processPending(retryLinkOnly: true) }
+            }
+            .accessibilityIdentifier("saveDestinationButton")
+        } header: {
+            Text("Link Resolver")
+        } footer: {
+            Text("Shared links resolve media automatically and fall back to posting the plain link (not imported by Discord) if resolving fails. Leave blank to use the built-in resolver.")
+        }
+    }
+
+    // MARK: - Section 2: Widget
+
+    private var widgetSection: some View {
+        Section {
+            Picker("Refresh Rate", selection: $refreshRate) {
+                ForEach(WidgetRefreshRate.allCases) { rate in
+                    Text(rate.label).tag(rate)
+                }
+            }
+            .accessibilityIdentifier("widgetRefreshRatePicker")
+            .onChange(of: refreshRate) { _, newRate in
+                WidgetSharedStore.shared.widgetRefreshRate = newRate
+                WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
+            }
+        } header: {
+            Text("Widget")
+        } footer: {
+            Text("Controls how often Home Screen widgets rotate to the next cached meme.")
+        }
+    }
+
+    // MARK: - Section 3: Lock Screen Live Activity
+
+    private var lockScreenSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { activitiesAuthorized && liveActivityEnabled },
+                set: { newValue in
+                    handleLiveActivityToggle(newValue)
+                }
+            )) {
+                HStack(spacing: 8) {
+                    Text("Meme Live Activity")
+                    if liveActivityBusy {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(!activitiesAuthorized || liveActivityBusy)
+            .accessibilityIdentifier("memeLiveActivityToggle")
+
+            if !activitiesAuthorized {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Live Activities are turned off for tyDB in iOS Settings.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("openLiveActivitySettingsButton")
+                }
+                .padding(.vertical, 2)
+            } else if let liveActivityError {
+                Text(liveActivityError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Lock Screen")
+        } footer: {
+            if activitiesAuthorized {
+                Text("Shows a random meme on your Lock Screen and Dynamic Island with a Reroll button.")
+            }
+        }
+    }
+
+    // MARK: - Section 4: More
+
+    private var moreSection: some View {
+        Section {
+            Button {
+                let targetWebView = webView
+                dismiss()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    Feedback.offer(webView: targetWebView)
+                }
+            } label: {
+                Label("Send Feedback", systemImage: "exclamationmark.bubble")
+            }
+            .accessibilityIdentifier("sendFeedbackButton")
+        } header: {
+            Text("More")
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func syncLiveActivityState() {
+        let authorized = MemeLiveActivityManager.shared.areActivitiesEnabled
+        activitiesAuthorized = authorized
+        if authorized {
+            liveActivityEnabled = WidgetSharedStore.shared.memeLiveActivityEnabled
+        } else {
+            liveActivityEnabled = false
+        }
+    }
+
+    private func handleLiveActivityToggle(_ enabled: Bool) {
+        liveActivityError = nil
+        let authorized = MemeLiveActivityManager.shared.areActivitiesEnabled
+        activitiesAuthorized = authorized
+        guard authorized else {
+            liveActivityEnabled = false
+            return
+        }
+
+        if enabled {
+            liveActivityEnabled = true
+            liveActivityBusy = true
+            WidgetSharedStore.shared.memeLiveActivityEnabled = true
+            Task { @MainActor in
+                defer { liveActivityBusy = false }
+                do {
+                    let started = try await MemeLiveActivityManager.shared.startRandomMeme()
+                    if !started {
+                        activitiesAuthorized = false
+                        liveActivityEnabled = false
+                        WidgetSharedStore.shared.memeLiveActivityEnabled = false
+                    }
+                } catch {
+                    liveActivityEnabled = false
+                    WidgetSharedStore.shared.memeLiveActivityEnabled = false
+                    liveActivityError = "Couldn't start Live Activity: \(error.localizedDescription)"
+                }
+            }
+        } else {
+            liveActivityEnabled = false
+            liveActivityBusy = true
+            WidgetSharedStore.shared.memeLiveActivityEnabled = false
+            Task { @MainActor in
+                defer { liveActivityBusy = false }
+                await MemeLiveActivityManager.shared.stopAll()
+            }
+        }
+    }
+
+    private func statusColor(_ status: ShareItem.Status) -> Color {
+        switch status {
+        case .uploaded: return .green
+        case .uploading, .downloading, .queued: return .blue
+        case .waitingForDestination, .needsResolver, .linkOnly: return .orange
+        case .failed: return .red
+        }
+    }
+}

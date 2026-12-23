@@ -82,6 +82,7 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
         case waitingForDestination
         case needsResolver
         case uploaded
+        case linkOnly
         case failed
 
         public var label: String {
@@ -92,6 +93,7 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
             case .waitingForDestination: return "Waiting for destination"
             case .needsResolver: return "Needs link resolver"
             case .uploaded: return "Uploaded"
+            case .linkOnly: return "Link only"
             case .failed: return "Failed"
             }
         }
@@ -471,7 +473,11 @@ public final class ShareQueue {
     }
 
     public var pendingCount: Int {
-        items.filter { $0.status != .uploaded }.count
+        items.filter { $0.status != .uploaded && $0.status != .linkOnly }.count
+    }
+
+    public var hasFailedItems: Bool {
+        items.contains { $0.status == .failed }
     }
 
     @discardableResult
@@ -545,7 +551,7 @@ public final class ShareQueue {
     @discardableResult
     public func enqueueURL(_ url: URL) -> ShareItem {
         reload()
-        if let existing = items.first(where: { $0.sourceURL == url.absoluteString && $0.status != .failed }) {
+        if let existing = items.first(where: { $0.sourceURL == url.absoluteString && $0.status != .failed && $0.status != .linkOnly }) {
             return existing
         }
         let isDirect = Self.looksLikeDirectMediaURL(url)
@@ -580,21 +586,24 @@ public final class ShareQueue {
     }
 
     public func clearCompleted() {
-        for item in items where item.status == .uploaded {
+        for item in items where item.status == .uploaded || item.status == .linkOnly {
             if let fileName = item.localFileName {
                 try? FileManager.default.removeItem(at: mediaDirectoryURL.appendingPathComponent(fileName))
             }
         }
-        items.removeAll { $0.status == .uploaded }
+        items.removeAll { $0.status == .uploaded || $0.status == .linkOnly }
         saveQueue()
     }
 
-    public func processPending() async {
+    public func processPending(retryLinkOnly: Bool = false) async {
         guard !isProcessing else { return }   // two runs at once would post an item twice
         isProcessing = true
         defer { isProcessing = false }
         reload()
-        for item in items where item.status != .uploaded && item.status != .uploading && item.status != .downloading {
+        for item in items where item.status != .uploaded
+            && (retryLinkOnly || item.status != .linkOnly)
+            && item.status != .uploading
+            && item.status != .downloading {
             await processItem(id: item.id)
         }
     }
@@ -616,7 +625,7 @@ public final class ShareQueue {
                         updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
                         do {
                             try await DiscordWebhookDestination(webhookURL: webhookURL).postLink(item: item)
-                            updateItem(id, status: .uploaded, detail: "Shared link to tyDB")
+                            updateItem(id, status: .linkOnly, detail: "Posted link (no media imported)")
                         } catch {
                             updateItem(id, status: .failed, detail: error.localizedDescription)
                         }
@@ -674,7 +683,7 @@ public final class ShareQueue {
             } catch IngestError.fileTooLarge where item.sourceURL != nil {
                 do {
                     try await webhookDest.postLink(item: item)
-                    updateItem(id, status: .uploaded, detail: "Shared link to tyDB (file exceeded upload limit)")
+                    updateItem(id, status: .linkOnly, detail: "Posted link — file exceeded upload limit (no media imported)")
                 } catch {
                     updateItem(id, status: .failed, detail: error.localizedDescription)
                 }
@@ -704,7 +713,7 @@ public final class ShareQueue {
         updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
         do {
             try await webhookDest.postLink(item: item)
-            updateItem(id, status: .uploaded, detail: "Shared link to tyDB")
+            updateItem(id, status: .linkOnly, detail: "Posted link (no media imported)")
         } catch {
             updateItem(id, status: .failed, detail: error.localizedDescription)
         }

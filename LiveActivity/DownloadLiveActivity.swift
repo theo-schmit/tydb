@@ -6,6 +6,7 @@ import WidgetKit
 struct tyDBLiveBundle: WidgetBundle {
     var body: some Widget {
         DownloadLiveActivity()
+        MemeLiveActivity()
         MemeWidget()
     }
 }

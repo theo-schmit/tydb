@@ -11,12 +11,13 @@ struct MemeWidgetEntry: TimelineEntry {
 
 struct MemeTimelineProvider: TimelineProvider {
     static let batchCount = 8
-    static let entryInterval: TimeInterval = 15 * 60
 
     private let store: MemeWidgetStore
+    private let sharedStore: WidgetSharedStore
 
-    init(store: MemeWidgetStore = .shared) {
+    init(store: MemeWidgetStore = .shared, sharedStore: WidgetSharedStore = .shared) {
         self.store = store
+        self.sharedStore = sharedStore
     }
 
     func placeholder(in context: Context) -> MemeWidgetEntry {
@@ -49,14 +50,40 @@ struct MemeTimelineProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MemeWidgetEntry>) -> Void) {
         let store = self.store
+        let sharedStore = self.sharedStore
         let finish = SendableClosure(completion)
         Task {
-            let timeline = await Self.buildTimeline(store: store, now: .now)
+            let timeline = await Self.buildTimeline(store: store, sharedStore: sharedStore, now: .now)
             finish.call(timeline)
         }
     }
 
-    static func buildTimeline(store: MemeWidgetStore, now: Date) async -> Timeline<MemeWidgetEntry> {
+    static func buildTimeline(
+        store: MemeWidgetStore,
+        sharedStore: WidgetSharedStore = .shared,
+        now: Date
+    ) async -> Timeline<MemeWidgetEntry> {
+        let entryInterval = sharedStore.widgetRefreshRate.timeInterval
+
+        // If the user just tapped Reroll, honor the pinned meme at index 0 immediately without waiting on network.
+        if let pinnedId = sharedStore.pinnedWidgetMemeId {
+            let cached = store.loadCachedMemes()
+            if let pinnedIndex = cached.firstIndex(where: { $0.id == pinnedId }) {
+                var ordered = cached
+                let pinned = ordered.remove(at: pinnedIndex)
+                ordered.insert(pinned, at: 0)
+                sharedStore.pinnedWidgetMemeId = nil
+
+                let entries = ordered.enumerated().map { index, meme in
+                    let entryDate = now.addingTimeInterval(Double(index) * entryInterval)
+                    let image = store.loadImage(for: meme.id)
+                    return MemeWidgetEntry(date: entryDate, meme: meme, image: image, isPlaceholder: false)
+                }
+                return Timeline(entries: entries, policy: .atEnd)
+            }
+            sharedStore.pinnedWidgetMemeId = nil
+        }
+
         let memes: [CachedMeme]
         if let fresh = try? await store.fetchBatch(count: batchCount), !fresh.isEmpty {
             memes = fresh
@@ -84,7 +111,7 @@ struct MemeWidget: Widget {
             MemeWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("tyDB Meme")
-        .description("A new meme from tyDB every 15 minutes.")
+        .description("A new meme from tyDB on your schedule.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }
