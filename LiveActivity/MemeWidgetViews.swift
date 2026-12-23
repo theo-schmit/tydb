@@ -59,8 +59,8 @@ struct SmallMemeView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !isPlaceholder {
-                WidgetRerollButton(size: 22)
-                    .padding(8)
+                WidgetRerollButton(visualSize: 34)
+                    .padding(4)
             }
         }
     }
@@ -111,8 +111,8 @@ struct MediumMemeView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !isPlaceholder {
-                WidgetRerollButton(size: 26)
-                    .padding(10)
+                WidgetRerollButton(visualSize: 36)
+                    .padding(6)
             }
         }
     }
@@ -140,8 +140,8 @@ struct LargeMemeView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !isPlaceholder {
-                WidgetRerollButton(size: 28)
-                    .padding(12)
+                WidgetRerollButton(visualSize: 38)
+                    .padding(8)
             }
         }
     }
@@ -212,6 +212,8 @@ struct MemeImage: View {
             .resizable()
             .widgetAccentedRenderingMode(.desaturated) // keeps caption brightness in Tinted mode
             .aspectRatio(contentMode: fill ? .fill : .fit)
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
     }
 }
 
@@ -250,17 +252,25 @@ struct PlayBadge: View {
 }
 
 struct WidgetRerollButton: View {
-    let size: CGFloat
+    /// Visible translucent glass circle diameter (34–38pt) inside a >= 44×44pt hit target.
+    let visualSize: CGFloat
 
     var body: some View {
         Button(intent: RerollWidgetMemeIntent()) {
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: size * 0.43, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .background(Circle().fill(.black.opacity(0.55)))
-                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
-                .widgetAccentable()
+            ZStack {
+                Circle()
+                    .fill(.black.opacity(0.6))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.75))
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+                    .frame(width: visualSize, height: visualSize)
+
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: visualSize * 0.44, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .widgetAccentable()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Reroll meme")

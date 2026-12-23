@@ -46,10 +46,22 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
 
     private let store: WidgetSharedStore
     private let session: URLSession
+    private let prefetchCacheDir: URL
 
-    public init(store: WidgetSharedStore = .shared, session: URLSession = .shared) {
+    public init(
+        store: WidgetSharedStore = .shared,
+        session: URLSession = .shared,
+        prefetchCacheDir: URL? = nil
+    ) {
         self.store = store
         self.session = session
+        if let prefetchCacheDir {
+            self.prefetchCacheDir = prefetchCacheDir
+        } else {
+            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.prefetchCacheDir = base.appendingPathComponent("live-activity-prefetch", isDirectory: true)
+        }
     }
 
     public var areActivitiesEnabled: Bool {
@@ -90,6 +102,9 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             content: ActivityContent(state: state, staleDate: nil),
             pushType: nil
         )
+        Task.detached(priority: .utility) {
+            await self.prefetchNextCandidates(excluding: meme.id)
+        }
         return true
     }
 
@@ -118,6 +133,28 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         let activities = Activity<MemeActivityAttributes>.activities
         let currentId = activities.first?.content.state.memeId ?? store.liveActivityMeme?.id
 
+        // Fast-path: if we already pre-cached a 900px JPEG on disk for a different meme,
+        // swap immediately with ZERO network I/O and prefetch more in the background.
+        if let fastPicked = pickFromPrefetchCache(excluding: currentId) {
+            let next = fastPicked.meme
+            store.liveActivityMeme = next
+            let newState = MemeActivityAttributes.ContentState(
+                memeId: next.id,
+                title: next.title,
+                mediaType: next.mediaType.rawValue,
+                url: next.url,
+                imageVersion: fastPicked.imageVersion
+            )
+            let content = ActivityContent(state: newState, staleDate: nil)
+            for activity in activities {
+                await activity.update(content)
+            }
+            Task.detached(priority: .utility) {
+                await self.prefetchNextCandidates(excluding: next.id)
+            }
+            return
+        }
+
         guard let picked = try? await pickAndDownloadMeme(excluding: currentId),
               picked.meme.id != currentId else {
             return
@@ -135,6 +172,9 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         let content = ActivityContent(state: newState, staleDate: nil)
         for activity in activities {
             await activity.update(content)
+        }
+        Task.detached(priority: .utility) {
+            await self.prefetchNextCandidates(excluding: next.id)
         }
     }
 
@@ -231,6 +271,72 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         remaining.append(winner.meme)
         store.sharedMemeBatch = remaining
         return PickedMeme(meme: winner.meme, imageVersion: version)
+    }
+
+    private func prefetchFileURL(for id: String) -> URL {
+        let safeID = id.replacingOccurrences(of: "/", with: "_")
+        return prefetchCacheDir.appendingPathComponent("\(safeID).jpg")
+    }
+
+    private func pickFromPrefetchCache(excluding currentId: String?) -> PickedMeme? {
+        let batch = store.sharedMemeBatch
+        let candidates = batch
+            .filter { $0.id != currentId }
+            .sorted { candidateRank(for: $0.aspectRatio) < candidateRank(for: $1.aspectRatio) }
+
+        for candidate in candidates {
+            let fileURL = prefetchFileURL(for: candidate.id)
+            guard let jpeg = try? Data(contentsOf: fileURL), !jpeg.isEmpty else { continue }
+            let version = store.saveLiveActivityImageData(jpeg)
+            // Rotate chosen to back of batch so rapid taps never repeat.
+            var remaining = batch.filter { $0.id != candidate.id && $0.id != currentId }
+            if let currentId, let cur = batch.first(where: { $0.id == currentId }) {
+                remaining.append(cur)
+            }
+            remaining.append(candidate)
+            store.sharedMemeBatch = remaining
+            return PickedMeme(meme: candidate, imageVersion: version)
+        }
+        return nil
+    }
+
+    /// Background prefetch of up to 4 ready 900px JPEGs so subsequent Reroll taps swap with zero network wait.
+    public func prefetchNextCandidates(excluding currentId: String?) async {
+        try? FileManager.default.createDirectory(at: prefetchCacheDir, withIntermediateDirectories: true)
+        var batch = store.sharedMemeBatch
+        if batch.count <= 3, let fresh = try? await fetchFreshBatch(count: Self.batchCount), !fresh.isEmpty {
+            batch = fresh
+        }
+        let targets = batch
+            .filter { $0.id != currentId }
+            .sorted { candidateRank(for: $0.aspectRatio) < candidateRank(for: $1.aspectRatio) }
+            .prefix(4)
+
+        var learnedAspects: [String: Double] = [:]
+        for item in targets {
+            let fileURL = prefetchFileURL(for: item.id)
+            if FileManager.default.fileExists(atPath: fileURL.path) { continue }
+            if let downloaded = await downloadCompactThumbnail(for: item) {
+                try? downloaded.jpeg.write(to: fileURL, options: .atomic)
+                learnedAspects[item.id] = downloaded.aspectRatio
+            }
+        }
+        if !learnedAspects.isEmpty {
+            let updated = store.sharedMemeBatch.map { item -> CachedMeme in
+                if let aspect = learnedAspects[item.id] {
+                    return CachedMeme(
+                        id: item.id,
+                        title: item.title,
+                        mediaType: item.mediaType,
+                        thumbnailUrl: item.thumbnailUrl,
+                        url: item.url,
+                        aspectRatio: aspect
+                    )
+                }
+                return item
+            }
+            store.sharedMemeBatch = updated
+        }
     }
 
     private func candidateRank(for aspectRatio: Double) -> Int {

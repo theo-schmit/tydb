@@ -83,9 +83,66 @@ final class tyDBUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Failed"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["webhookURLField"].exists)
         XCTAssertTrue(app.textFields["resolverURLField"].exists)
+        XCTAssertFalse(app.buttons["completedDisclosureButton"].exists, "Completed section should be hidden when empty")
         shot("7-share-queue")
 
         app.buttons["closeQueueButton"].tap()
+    }
+
+    func testShareQueueCollapsibleCompletedSection() {
+        let exportDir = "/Users/theo/tydb-shots-export/widgets-v2"
+        try? FileManager.default.createDirectory(atPath: exportDir, withIntermediateDirectories: true)
+
+        // 1. Mixed active + completed: active visible, Completed (2) collapsed by default
+        let app = XCUIApplication()
+        app.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueueMixed"]
+        app.launch()
+
+        let queueBtn = app.buttons["shareQueueButton"]
+        XCTAssertTrue(queueBtn.waitForExistence(timeout: 15))
+        queueBtn.tap()
+
+        XCTAssertTrue(app.navigationBars["tyDB"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Failed"].waitForExistence(timeout: 10))
+
+        let completedBtn = app.buttons["completedDisclosureButton"]
+        XCTAssertTrue(completedBtn.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Link only"].exists, "Completed items should be collapsed by default")
+        XCTAssertFalse(app.buttons["clearCompletedButton"].exists, "Clear button should be inside Completed")
+        try? XCUIScreen.main.screenshot().pngRepresentation
+            .write(to: URL(fileURLWithPath: "\(exportDir)/queue-collapsed.png"))
+
+        // Expand Completed -> shows Uploaded, amber Link only + subtitle, and Clear Completed Items
+        completedBtn.tap()
+        XCTAssertTrue(app.staticTexts["Link only"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Posted link (no media imported)"].exists)
+        XCTAssertTrue(app.staticTexts["Uploaded"].exists)
+        XCTAssertTrue(app.buttons["clearCompletedButton"].exists)
+        try? XCUIScreen.main.screenshot().pngRepresentation
+            .write(to: URL(fileURLWithPath: "\(exportDir)/queue-expanded.png"))
+
+        // Clear Completed -> Completed subsection disappears, active Failed item remains
+        app.buttons["clearCompletedButton"].tap()
+        XCTAssertFalse(completedBtn.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.staticTexts["Failed"].exists)
+        app.buttons["closeQueueButton"].tap()
+        app.terminate()
+
+        // 2. Only completed items: shows "No active uploads" + collapsed Completed (2)
+        let app2 = XCUIApplication()
+        app2.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueueCompletedOnly"]
+        app2.launch()
+
+        let queueBtn2 = app2.buttons["shareQueueButton"]
+        XCTAssertTrue(queueBtn2.waitForExistence(timeout: 15))
+        queueBtn2.tap()
+
+        XCTAssertTrue(app2.staticTexts["No active uploads"].waitForExistence(timeout: 10))
+        let completedBtn2 = app2.buttons["completedDisclosureButton"]
+        XCTAssertTrue(completedBtn2.waitForExistence(timeout: 10))
+        XCTAssertFalse(app2.staticTexts["Link only"].exists)
+        try? XCUIScreen.main.screenshot().pngRepresentation
+            .write(to: URL(fileURLWithPath: "\(exportDir)/queue-only-completed.png"))
     }
 
     /// The app opens on the feed, already playing, and the splash is behind the wordmark.

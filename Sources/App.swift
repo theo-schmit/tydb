@@ -45,6 +45,26 @@ struct tyDBApp: App {
             for item in q.items { q.remove(id: item.id) }
             _ = q.enqueueURL(URL(string: "https://www.tiktok.com/@creator/video/123456789")!)
         }
+        if CommandLine.arguments.contains("-tydbSeedShareQueueMixed") {
+            let q = ShareQueue.shared
+            q.saveConfig(IngestConfig(discordWebhookURL: "http://127.0.0.1:1/mock-webhook", resolverEndpointURL: "none"))
+            for item in q.items { q.remove(id: item.id) }
+            let uploaded = q.enqueueURL(URL(string: "https://cdn.example.com/memes/cat-vibing.mp4")!)
+            q.updateItem(uploaded.id, status: .uploaded, detail: "Uploaded to tyDB")
+            let linkOnly = q.enqueueURL(URL(string: "https://www.instagram.com/reel/XYZ987/")!)
+            q.updateItem(linkOnly.id, status: .linkOnly, detail: "Posted link (no media imported)")
+            let failed = q.enqueueURL(URL(string: "https://www.tiktok.com/@creator/video/123456789")!)
+            q.updateItem(failed.id, status: .failed, detail: "Could not connect to the server.")
+        }
+        if CommandLine.arguments.contains("-tydbSeedShareQueueCompletedOnly") {
+            let q = ShareQueue.shared
+            q.saveConfig(IngestConfig(discordWebhookURL: "http://127.0.0.1:1/mock-webhook", resolverEndpointURL: "none"))
+            for item in q.items { q.remove(id: item.id) }
+            let uploaded = q.enqueueURL(URL(string: "https://cdn.example.com/memes/cat-vibing.mp4")!)
+            q.updateItem(uploaded.id, status: .uploaded, detail: "Uploaded to tyDB")
+            let linkOnly = q.enqueueURL(URL(string: "https://www.instagram.com/reel/XYZ987/")!)
+            q.updateItem(linkOnly.id, status: .linkOnly, detail: "Posted link (no media imported)")
+        }
         #endif
     }
 

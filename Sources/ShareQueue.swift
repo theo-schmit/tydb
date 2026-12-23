@@ -97,6 +97,10 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
             case .failed: return "Failed"
             }
         }
+
+        public var isCompleted: Bool {
+            self == .uploaded || self == .linkOnly
+        }
     }
 
     public var id: UUID
@@ -472,8 +476,18 @@ public final class ShareQueue {
         return status == errSecSuccess ? (ref as? Data) : nil
     }
 
+    public var activeItems: [ShareItem] {
+        items.filter { !$0.status.isCompleted }
+    }
+
+    public var completedItems: [ShareItem] {
+        items
+            .filter { $0.status.isCompleted }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
     public var pendingCount: Int {
-        items.filter { $0.status != .uploaded && $0.status != .linkOnly }.count
+        activeItems.count
     }
 
     public var hasFailedItems: Bool {

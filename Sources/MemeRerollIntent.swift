@@ -34,48 +34,40 @@ public struct RerollMemeActivityIntent: LiveActivityIntent {
     }
 }
 
-/// Coordinates instant widget rerolls using already-downloaded cached memes first,
-/// refilling from `/api/widget?count=12` when `<= 2` unused memes remain.
+/// Coordinates instant widget rerolls with ZERO network or image decoding on the tap path.
+/// Advances a monotonic in-process cursor over already-downloaded cached JPEGs and returns
+/// immediately; any cache refill (`<= 2` unused remaining) runs detached in the background.
 public enum MemeWidgetReroll {
     public static func reroll(
         widgetStore: MemeWidgetStore = .shared,
         sharedStore: WidgetSharedStore = .shared
     ) async {
-        var cached = widgetStore.loadCachedMemes()
-        let currentId = sharedStore.pinnedWidgetMemeId ?? cached.first?.id
-
-        // Prefer already-downloaded cached memes (instant swap!) that are not the current meme.
-        let readyCandidates = cached.filter { $0.id != currentId && widgetStore.loadImage(for: $0.id) != nil }
-
-        if let next = readyCandidates.first {
-            // Rotate `next` to the front and move the previous current meme to the end so we don't repeat.
-            var reordered = [next] + cached.filter { $0.id != next.id && $0.id != currentId }
-            if let currentId, let cur = cached.first(where: { $0.id == currentId }) {
-                reordered.append(cur)
-            }
-            widgetStore.saveCachedMemes(reordered)
-            sharedStore.sharedMemeBatch = reordered
-            sharedStore.pinnedWidgetMemeId = next.id
+        if let advanced = widgetStore.advanceRerollFromCache() {
             WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
 
-            // If remaining unused ready memes <= 2, refill in the background while preserving the pinned meme at index 0.
-            let remainingUnused = readyCandidates.count - 1
-            if remainingUnused <= 2, let fresh = try? await widgetStore.fetchBatch(count: 12), !fresh.isEmpty {
-                let merged = [next] + fresh.filter { $0.id != next.id }
-                widgetStore.saveCachedMemes(merged)
-                sharedStore.sharedMemeBatch = merged
+            // Refill cache asynchronously without blocking the tap path or timeline swap.
+            if advanced.remainingUnused <= 2 {
+                let pinned = advanced.next
+                Task.detached(priority: .utility) {
+                    if let fresh = try? await widgetStore.fetchBatch(count: 12), !fresh.isEmpty {
+                        let merged = [pinned] + fresh.filter { $0.id != pinned.id }
+                        widgetStore.saveCachedMemes(merged)
+                        sharedStore.sharedMemeBatch = merged
+                    }
+                }
             }
             return
         }
 
-        // No ready alternative in cache — try fetching a fresh batch. If offline, keep current meme unchanged.
+        // Cold/empty cache fallback: fetch a fresh batch if offline isn't blocking us.
+        let currentId = widgetStore.pinnedMemeId ?? widgetStore.loadCachedMemes().first?.id
         if let fresh = try? await widgetStore.fetchBatch(count: 12), !fresh.isEmpty {
             let candidates = fresh.filter { $0.id != currentId }
             if let next = candidates.first {
                 let reordered = [next] + fresh.filter { $0.id != next.id }
                 widgetStore.saveCachedMemes(reordered)
                 sharedStore.sharedMemeBatch = reordered
-                sharedStore.pinnedWidgetMemeId = next.id
+                _ = widgetStore.advanceRerollFromCache()
                 WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
             }
         }

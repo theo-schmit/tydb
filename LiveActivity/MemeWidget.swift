@@ -11,6 +11,9 @@ struct MemeWidgetEntry: TimelineEntry {
 
 struct MemeTimelineProvider: TimelineProvider {
     static let batchCount = 12
+    /// Lightweight entry count returned on the Reroll fast-path so SpringBoard archives
+    /// only 4 views instead of 60, cutting tap-to-swap latency dramatically.
+    static let rerollFastPathEntryCount = 4
 
     private let store: MemeWidgetStore
     private let sharedStore: WidgetSharedStore
@@ -66,23 +69,24 @@ struct MemeTimelineProvider: TimelineProvider {
         let interval = sharedStore.widgetRefreshInterval
         let entryInterval = interval.timeInterval
 
-        // If the user just tapped Reroll, honor the pinned meme at index 0 immediately without waiting on network.
-        if let pinnedId = sharedStore.pinnedWidgetMemeId {
+        // Fast-path after a Reroll tap: return a lightweight 4-entry timeline immediately from
+        // already-cached JPEGs (zero network, only <= 4 images loaded) so SpringBoard swaps ASAP.
+        if let pinnedId = store.consumeRerollFastPath() ?? sharedStore.pinnedWidgetMemeId {
+            sharedStore.pinnedWidgetMemeId = nil
             let cached = store.loadCachedMemes()
             if let pinnedIndex = cached.firstIndex(where: { $0.id == pinnedId }) {
                 var ordered = cached
                 let pinned = ordered.remove(at: pinnedIndex)
                 ordered.insert(pinned, at: 0)
-                sharedStore.pinnedWidgetMemeId = nil
 
                 return makeCyclingTimeline(
                     memes: ordered,
                     interval: interval,
                     store: store,
-                    now: now
+                    now: now,
+                    entryCountOverride: rerollFastPathEntryCount
                 )
             }
-            sharedStore.pinnedWidgetMemeId = nil
         }
 
         let memes: [CachedMeme]
@@ -106,34 +110,38 @@ struct MemeTimelineProvider: TimelineProvider {
     }
 
     /// Pre-schedules cycling entries across the cached batch while loading each unique meme's
-    /// `UIImage` at most once so all 60 entries at 30s share the same <= 12 `UIImage` instances.
+    /// `UIImage` at most once so all 60 entries at 30s share the same <= 12 `UIImage` instances
+    /// (and the Reroll fast-path loads at most 4 images for 4 entries).
     static func makeCyclingTimeline(
         memes: [CachedMeme],
         interval: WidgetRefreshInterval,
         store: MemeWidgetStore,
-        now: Date
+        now: Date,
+        entryCountOverride: Int? = nil
     ) -> Timeline<MemeWidgetEntry> {
-        var imagesById: [String: UIImage] = [:]
-        imagesById.reserveCapacity(memes.count)
-        for meme in memes where imagesById[meme.id] == nil {
-            if let image = store.loadImage(for: meme.id) {
-                imagesById[meme.id] = image
-            }
-        }
-
         let entryInterval = interval.timeInterval
         if memes.count == 1 {
             let meme = memes[0]
             let entry = MemeWidgetEntry(
                 date: now,
                 meme: meme,
-                image: imagesById[meme.id],
+                image: store.loadImage(for: meme.id),
                 isPlaceholder: false
             )
             return Timeline(entries: [entry], policy: .after(now.addingTimeInterval(entryInterval)))
         }
 
-        let totalEntries = interval.timelineEntryCount
+        let totalEntries = entryCountOverride ?? interval.timelineEntryCount
+        let uniqueLimit = min(memes.count, totalEntries)
+        var imagesById: [String: UIImage] = [:]
+        imagesById.reserveCapacity(uniqueLimit)
+        for index in 0..<uniqueLimit {
+            let meme = memes[index]
+            if imagesById[meme.id] == nil, let image = store.loadImage(for: meme.id) {
+                imagesById[meme.id] = image
+            }
+        }
+
         var entries: [MemeWidgetEntry] = []
         entries.reserveCapacity(totalEntries)
         for index in 0..<totalEntries {

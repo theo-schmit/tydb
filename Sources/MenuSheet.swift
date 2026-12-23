@@ -22,6 +22,7 @@ struct MenuSheet: View {
     @State private var activitiesAuthorized: Bool = true
     @State private var liveActivityBusy: Bool = false
     @State private var liveActivityError: String?
+    @State private var completedExpanded: Bool = false
 
     private var queue = ShareQueue.shared
 
@@ -34,6 +35,8 @@ struct MenuSheet: View {
                 lockScreenSection
                 moreSection
             }
+            .animation(.easeInOut(duration: 0.22), value: queue.items.map { "\($0.id.uuidString)-\($0.status.rawValue)" })
+            .animation(.easeInOut(duration: 0.2), value: completedExpanded)
             .navigationTitle("tyDB")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -59,49 +62,75 @@ struct MenuSheet: View {
     // MARK: - Section 1: Share Queue
 
     private var shareQueueSection: some View {
-        Section {
-            if queue.items.isEmpty {
-                Text("No shared items yet. Share any image, video, or link to tyDB from the iOS share sheet.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        let active = queue.activeItems
+        let completed = queue.completedItems
+
+        return Section {
+            if active.isEmpty {
+                Text(
+                    completed.isEmpty
+                        ? "No shared items yet. Share any image, video, or link to tyDB from the iOS share sheet."
+                        : "No active uploads"
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("shareQueueActiveEmptyState")
             } else {
-                ForEach(queue.items) { item in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(item.title)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            Spacer()
-                            Text(item.status.label)
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(statusColor(item.status).opacity(0.2), in: Capsule())
-                                .foregroundStyle(statusColor(item.status))
-                                .accessibilityIdentifier("status-\(item.title)")
-                        }
-                        if let detail = item.statusDetail {
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 2)
+                ForEach(active) { item in
+                    shareQueueRow(item)
                 }
                 .onDelete { offsets in
-                    let ids = offsets.map { queue.items[$0].id }
-                    for id in ids { queue.remove(id: id) }
+                    let ids = offsets.map { active[$0].id }
+                    withAnimation {
+                        for id in ids { queue.remove(id: id) }
+                    }
                 }
             }
 
-            if queue.items.contains(where: { $0.status == .uploaded || $0.status == .linkOnly }) {
-                Button("Clear Uploaded Items", role: .destructive) {
-                    queue.clearCompleted()
+            if !completed.isEmpty {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        completedExpanded.toggle()
+                    }
+                } label: {
+                    HStack {
+                        Text("Completed (\(completed.count))")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(completedExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("completedDisclosureButton")
+
+                if completedExpanded {
+                    ForEach(completed) { item in
+                        shareQueueRow(item)
+                    }
+                    .onDelete { offsets in
+                        let ids = offsets.map { completed[$0].id }
+                        withAnimation {
+                            for id in ids { queue.remove(id: id) }
+                        }
+                    }
+
+                    Button("Clear Completed Items", role: .destructive) {
+                        withAnimation {
+                            queue.clearCompleted()
+                            completedExpanded = false
+                        }
+                    }
+                    .accessibilityIdentifier("clearCompletedButton")
                 }
             }
         } header: {
             HStack {
-                Text("Share Queue (\(queue.items.count))")
+                Text(active.isEmpty ? "Share Queue" : "Share Queue (\(active.count))")
                 Spacer()
                 if !queue.items.isEmpty {
                     Button("Retry All") {
@@ -112,6 +141,30 @@ struct MenuSheet: View {
                 }
             }
         }
+    }
+
+    private func shareQueueRow(_ item: ShareItem) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Text(item.status.label)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(statusColor(item.status).opacity(0.2), in: Capsule())
+                    .foregroundStyle(statusColor(item.status))
+                    .accessibilityIdentifier("status-\(item.title)")
+            }
+            if let detail = item.statusDetail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private var linkResolverSection: some View {

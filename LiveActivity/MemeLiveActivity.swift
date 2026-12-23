@@ -31,16 +31,20 @@ struct MemeLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Button(intent: RerollMemeActivityIntent()) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(.white.opacity(0.16), in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+                        ZStack {
+                            Circle()
+                                .fill(.white.opacity(0.2))
+                                .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Reroll meme")
-                    .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     LiveActivityMemeHero(
@@ -123,6 +127,8 @@ struct LiveActivityMemeHero: View {
                             .scaledToFill()
                             .frame(width: geo.size.width, height: geo.size.height)
                             .clipped()
+                            .contentTransition(.identity)
+                            .transaction { $0.animation = nil }
                     } else {
                         ZStack {
                             Image(uiImage: image)
@@ -138,6 +144,8 @@ struct LiveActivityMemeHero: View {
                                 .scaledToFit()
                                 .frame(width: geo.size.width, height: geo.size.height)
                         }
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                     }
                 }
             } else {
@@ -167,16 +175,22 @@ struct LiveActivityMemeHero: View {
         .overlay(alignment: .bottomTrailing) {
             if showsRerollOverlay {
                 Button(intent: RerollMemeActivityIntent()) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(.black.opacity(0.58)))
-                        .overlay(Circle().strokeBorder(.white.opacity(0.26), lineWidth: 0.5))
+                    ZStack {
+                        Circle()
+                            .fill(.black.opacity(0.6))
+                            .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
+                            .frame(width: 36, height: 36)
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Reroll meme")
-                .padding(10)
+                .padding(6)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
