@@ -163,9 +163,11 @@ enum Framing {
         return 1 - min(image, box) / max(image, box)
     }
 
-    /// Fill only when the crop can't reach a caption; image macros are stricter than video stills.
+    /// Fill only when the crop can't reach a caption. Image memes often place
+    /// text right at the edges, so only fill when the shape virtually matches
+    /// (<= 1% total, <= 0.5% per edge); otherwise fit whole on the ambient blur.
     static func fills(_ image: CGFloat, in box: CGFloat, _ type: CachedMeme.MediaType) -> Bool {
-        cropLoss(image, in: box) <= (type == .image ? 0.08 : 0.15)
+        cropLoss(image, in: box) <= (type == .image ? 0.01 : 0.15)
     }
 }
 
