@@ -9,24 +9,19 @@ import WidgetKit
 struct MemeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MemeActivityAttributes.self) { context in
-            MemeLockScreenView(
-                state: context.state,
-                image: WidgetSharedStore.shared.loadLiveActivityImage(for: .lockScreen)
-            )
+            let read = WidgetSharedStore.shared.loadLiveActivityImageAndReason(for: .lockScreen)
+            MemeLockScreenView(state: context.state, image: read.image, reason: read.reason)
             .widgetURL(memeURL(for: context.state))
             .activityBackgroundTint(.black)
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             let state = context.state
             let isVideo = state.mediaType == CachedMeme.MediaType.video.rawValue
-            let islandThumb = WidgetSharedStore.shared.loadLiveActivityImage(for: .expandedIsland)
+            let islandRead = WidgetSharedStore.shared.loadLiveActivityImageAndReason(for: .expandedIsland)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
-                    MemeExpandedIslandView(
-                        state: state,
-                        image: islandThumb
-                    )
+                    MemeExpandedIslandView(state: state, image: islandRead.image, reason: islandRead.reason)
                 }
             } compactLeading: {
                 Image(systemName: isVideo ? "play.rectangle.fill" : "photo.fill")
@@ -56,6 +51,7 @@ struct MemeLiveActivity: Widget {
 struct MemeLockScreenView: View {
     let state: MemeActivityAttributes.ContentState
     let image: UIImage?
+    var reason: String = ""
 
     private var isVideo: Bool {
         state.mediaType == CachedMeme.MediaType.video.rawValue
@@ -64,6 +60,7 @@ struct MemeLockScreenView: View {
     var body: some View {
         LiveActivityLeftMediaCard(
             image: image,
+            reason: reason,
             isVideo: isVideo,
             title: state.title,
             height: 160,
@@ -80,6 +77,7 @@ struct MemeLockScreenView: View {
 struct MemeExpandedIslandView: View {
     let state: MemeActivityAttributes.ContentState
     let image: UIImage?
+    var reason: String = ""
 
     private var isVideo: Bool {
         state.mediaType == CachedMeme.MediaType.video.rawValue
@@ -88,6 +86,7 @@ struct MemeExpandedIslandView: View {
     var body: some View {
         LiveActivityLeftMediaCard(
             image: image,
+            reason: reason,
             isVideo: isVideo,
             title: state.title,
             height: 112,
@@ -126,6 +125,7 @@ enum LiveActivityMediaLayout {
 /// missing) is always on the left; title + `tyDB` + Reroll always on the right.
 struct LiveActivityLeftMediaCard: View {
     let image: UIImage?
+    var reason: String = ""
     let isVideo: Bool
     let title: String
     let height: CGFloat
@@ -152,6 +152,16 @@ struct LiveActivityLeftMediaCard: View {
                     // Left: media flush to left edge, uncropped, vertically centered if wide.
                     ZStack {
                         Color.black
+                        // Diagnostic: drawn under the media, so it only shows when there is no image
+                        // or iOS drops the image while drawing. Says why, and which build drew it.
+                        Text(reason)
+                            .font(.system(size: 9, weight: .medium).monospaced())
+                            .foregroundStyle(.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .minimumScaleFactor(0.6)
+                            .padding(4)
+                            .frame(width: media.width, height: media.height, alignment: .bottom)
                         Group {
                             if let image {
                                 Image(uiImage: image)

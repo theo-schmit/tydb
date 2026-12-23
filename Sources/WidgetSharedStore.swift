@@ -358,6 +358,14 @@ public final class WidgetSharedStore: @unchecked Sendable {
     /// Returns `nil` (triggering the title+Reroll fallback) if missing or if an oversized legacy
     /// image exceeds the surface's presentation limit.
     public func loadLiveActivityImage(for surface: LiveActivitySurface = .lockScreen) -> UIImage? {
+        loadLiveActivityImageAndReason(for: surface).image
+    }
+
+    /// Same read, plus a short on-screen reason ("ok 690x468 61KB b113039", "miss os=-25300 b113039")
+    /// that the Live Activity draws UNDER the image: visible only when there is no image or iOS drops it.
+    public func loadLiveActivityImageAndReason(
+        for surface: LiveActivitySurface = .lockScreen
+    ) -> (image: UIImage?, reason: String) {
         let account = surface == .lockScreen ? Account.liveActivityImage : Account.liveActivityIslandImage
         // One slot per surface so a Lock Screen read and an island read never overwrite each other,
         // and each line names the process that read (the Live extension should be "live").
@@ -369,13 +377,13 @@ public final class WidgetSharedStore: @unchecked Sendable {
                 let line = "\(ts) read \(surface.rawValue)=miss(os=\(result.status))"
                 Self.logger.notice("\(line, privacy: .public)")
                 _ = keychainWrite(Data(line.utf8), account: diagAccount)
-                return nil
+                return (nil, "miss os=\(result.status) \(Self.buildTag)")
             }
             guard let image = UIImage(data: data, scale: surface.scale) else {
                 let line = "\(ts) read \(surface.rawValue)=decode-fail(\(data.count)B,os=\(result.status))"
                 Self.logger.error("\(line, privacy: .public)")
                 _ = keychainWrite(Data(line.utf8), account: diagAccount)
-                return nil
+                return (nil, "decode-fail \(data.count / 1024)KB \(Self.buildTag)")
             }
             let pxW = image.cgImage?.width ?? Int(round(image.size.width * image.scale))
             let pxH = image.cgImage?.height ?? Int(round(image.size.height * image.scale))
@@ -388,16 +396,22 @@ public final class WidgetSharedStore: @unchecked Sendable {
                 let line = "\(ts) read \(surface.rawValue)=rejected-oversized(\(pxW)x\(pxH)px,\(Int(round(ptW)))x\(Int(round(ptH)))pt@\(Int(image.scale))x,\(data.count)B,os=\(result.status))"
                 Self.logger.error("\(line, privacy: .public)")
                 _ = keychainWrite(Data(line.utf8), account: diagAccount)
-                return nil
+                return (nil, "too big \(pxW)x\(pxH) \(Self.buildTag)")
             }
             let line = "\(ts) read \(surface.rawValue)=ok(\(pxW)x\(pxH)px,\(Int(round(ptW)))x\(Int(round(ptH)))pt@\(Int(image.scale))x,\(data.count)B,os=\(result.status))"
             Self.logger.info("\(line, privacy: .public)")
             _ = keychainWrite(Data(line.utf8), account: diagAccount)
-            return image
+            return (image, "ok \(pxW)x\(pxH) \(data.count / 1024)KB \(Self.buildTag)")
         }
     }
 
     /// The last component of the bundle id: "tydb" for the app, "live" for the Live Activity extension.
+    /// "b" + the last 6 digits of the build, so a screenshot shows which build drew the activity.
+    static let buildTag: String = {
+        let v = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "?"
+        return "b" + String(v.filter(\.isNumber).suffix(6))
+    }()
+
     private static let processTag = Bundle.main.bundleIdentifier?.split(separator: ".").last.map(String.init) ?? "?"
 
     public func liveActivityDiagnosticSummary() -> String {

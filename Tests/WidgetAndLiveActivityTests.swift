@@ -311,7 +311,7 @@ final class WidgetAndLiveActivityTests: XCTestCase {
                     imageVersion: 1
                 )
 
-                let lockCard = MemeLockScreenView(state: state, image: lockImg)
+                let lockCard = MemeLockScreenView(state: state, image: lockImg, reason: "ok 690x468 61KB b113039")
                     .frame(width: 370, height: 160)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .padding(12)
@@ -337,14 +337,14 @@ final class WidgetAndLiveActivityTests: XCTestCase {
             url: "https://memes.marcomiralles.com/v/99999",
             imageVersion: 1
         )
-        let fallbackLock = MemeLockScreenView(state: fallbackState, image: nil)
+        let fallbackLock = MemeLockScreenView(state: fallbackState, image: nil, reason: "miss os=-25300 b113039")
             .frame(width: 370, height: 160)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .padding(12)
             .background(Color(white: 0.14))
         try savePNG(fallbackLock, to: outDir.appendingPathComponent("la-lockscreen-missing-image-fallback.png"))
 
-        let fallbackIsland = MemeExpandedIslandView(state: fallbackState, image: nil)
+        let fallbackIsland = MemeExpandedIslandView(state: fallbackState, image: nil, reason: "miss os=-25300 b113039")
             .frame(width: 356, height: 112)
             .padding(10)
             .background(Color.black)
