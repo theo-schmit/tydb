@@ -85,6 +85,17 @@ targets:
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsWebPageWithMaxCount: 1
               NSExtensionActivationSupportsText: true
+  tyDBTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - Sources/ShareQueue.swift
+      - Sources/Secrets.generated.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb.tests
+        GENERATE_INFOPLIST_FILE: YES
   tyDBUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -106,6 +117,7 @@ schemes:
         tyDB: all
         tyDBShare: all
         tyDBLive: all
+        tyDBTests: [test]
         tyDBUITests: [test]
     test:
-      targets: [tyDBUITests]
+      targets: [tyDBTests, tyDBUITests]

@@ -8,21 +8,45 @@ public enum ShareConstant {
     public static let keychainService = "com.theoschmit.estudio.tydb.sharequeue"
 }
 
+public struct ResolverTarget: Sendable, Equatable {
+    public let endpointURL: URL
+    public let bearerToken: String?
+    public let isYouTube: Bool
+
+    public init(endpointURL: URL, bearerToken: String?, isYouTube: Bool) {
+        self.endpointURL = endpointURL
+        self.bearerToken = bearerToken
+        self.isYouTube = isYouTube
+    }
+}
+
 public struct IngestConfig: Codable, Sendable, Equatable {
     public var discordWebhookURL: String = ""
     public var resolverEndpointURL: String = ""
     public var resolverKey: String = ""
+    public var youtubeResolverEndpointURL: String = ""
+    public var youtubeResolverKey: String = ""
 
-    public init(discordWebhookURL: String = "", resolverEndpointURL: String = "", resolverKey: String = "") {
+    public init(
+        discordWebhookURL: String = "",
+        resolverEndpointURL: String = "",
+        resolverKey: String = "",
+        youtubeResolverEndpointURL: String = "",
+        youtubeResolverKey: String = ""
+    ) {
         self.discordWebhookURL = discordWebhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.resolverEndpointURL = resolverEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.resolverKey = resolverKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.youtubeResolverEndpointURL = youtubeResolverEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.youtubeResolverKey = youtubeResolverKey.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     enum CodingKeys: String, CodingKey {
         case discordWebhookURL
         case resolverEndpointURL
         case resolverKey
+        case youtubeResolverEndpointURL
+        case youtubeResolverKey
     }
 
     public init(from decoder: Decoder) throws {
@@ -30,6 +54,8 @@ public struct IngestConfig: Codable, Sendable, Equatable {
         self.discordWebhookURL = try c.decodeIfPresent(String.self, forKey: .discordWebhookURL) ?? ""
         self.resolverEndpointURL = try c.decodeIfPresent(String.self, forKey: .resolverEndpointURL) ?? ""
         self.resolverKey = try c.decodeIfPresent(String.self, forKey: .resolverKey) ?? ""
+        self.youtubeResolverEndpointURL = try c.decodeIfPresent(String.self, forKey: .youtubeResolverEndpointURL) ?? ""
+        self.youtubeResolverKey = try c.decodeIfPresent(String.self, forKey: .youtubeResolverKey) ?? ""
     }
 
     public var validWebhookURL: URL? {
@@ -65,6 +91,40 @@ public struct IngestConfig: Codable, Sendable, Equatable {
             return BakedSecrets.resolverKey
         }
         return nil
+    }
+
+    public var validYouTubeResolverURL: URL? {
+        #if DEBUG
+        if youtubeResolverEndpointURL.lowercased() == "none" { return nil }
+        #endif
+        let raw = youtubeResolverEndpointURL.isEmpty ? BakedSecrets.youtubeResolverURL : youtubeResolverEndpointURL
+        guard !raw.isEmpty, let url = URL(string: raw),
+              url.scheme == "https" || url.scheme == "http" else { return nil }
+        return url
+    }
+
+    public var validYouTubeResolverKey: String? {
+        if !youtubeResolverKey.isEmpty { return youtubeResolverKey }
+        guard !BakedSecrets.youtubeResolverKey.isEmpty else { return nil }
+        if youtubeResolverEndpointURL.isEmpty { return BakedSecrets.youtubeResolverKey }
+        if let bakedHost = URL(string: BakedSecrets.youtubeResolverURL)?.host,
+           let customHost = URL(string: youtubeResolverEndpointURL)?.host,
+           bakedHost == customHost {
+            return BakedSecrets.youtubeResolverKey
+        }
+        return nil
+    }
+
+    /// Selects the resolver endpoint and Bearer key for a given shared URL.
+    /// YouTube URLs route ONLY to the dedicated YouTube resolver (returning `nil` when unconfigured so the caller falls back to `postLink`).
+    /// All other URLs (X, TikTok, Instagram, etc.) route to the default resolver unchanged and never receive the YouTube key.
+    public func resolverTarget(for url: URL) -> ResolverTarget? {
+        if ShareQueue.isYouTubeURL(url) {
+            guard let endpointURL = validYouTubeResolverURL else { return nil }
+            return ResolverTarget(endpointURL: endpointURL, bearerToken: validYouTubeResolverKey, isYouTube: true)
+        }
+        guard let endpointURL = validResolverURL else { return nil }
+        return ResolverTarget(endpointURL: endpointURL, bearerToken: validResolverKey, isYouTube: false)
     }
 }
 
@@ -163,10 +223,12 @@ public enum IngestError: LocalizedError, Sendable {
 public struct DiscordWebhookDestination: IngestDestination {
     public let webhookURL: URL
     public var maxBytes: Int = 25 * 1024 * 1024
+    public var session: URLSession = .shared
 
-    public init(webhookURL: URL, maxBytes: Int = 25 * 1024 * 1024) {
+    public init(webhookURL: URL, maxBytes: Int = 25 * 1024 * 1024, session: URLSession = .shared) {
         self.webhookURL = webhookURL
         self.maxBytes = maxBytes
+        self.session = session
     }
 
     public static func messageContent(for item: ShareItem) -> String {
@@ -200,7 +262,7 @@ public struct DiscordWebhookDestination: IngestDestination {
             mimeType: item.mimeType ?? ShareQueue.mimeType(for: localFileURL.pathExtension),
             fileURL: localFileURL
         )
-        let (respData, resp) = try await URLSession.shared.upload(for: request, fromFile: multipartURL)
+        let (respData, resp) = try await session.upload(for: request, fromFile: multipartURL)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let text = String(data: respData, encoding: .utf8) ?? ""
             throw IngestError.httpError(http.statusCode, text)
@@ -215,7 +277,7 @@ public struct DiscordWebhookDestination: IngestDestination {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "content": Self.messageContent(for: item)
         ])
-        let (respData, resp) = try await URLSession.shared.data(for: request)
+        let (respData, resp) = try await session.data(for: request)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let text = String(data: respData, encoding: .utf8) ?? ""
             throw IngestError.httpError(http.statusCode, text)
@@ -288,25 +350,25 @@ public struct ResolverEndpointDestination: IngestDestination {
     public let webhookDestination: DiscordWebhookDestination?
     public var resolveTimeout: TimeInterval = 20
     public var downloadTimeout: TimeInterval = 30
+    public var session: URLSession = .shared
 
     public init(
         endpointURL: URL,
         bearerToken: String? = nil,
         webhookDestination: DiscordWebhookDestination? = nil,
         resolveTimeout: TimeInterval = 20,
-        downloadTimeout: TimeInterval = 30
+        downloadTimeout: TimeInterval = 30,
+        session: URLSession = .shared
     ) {
         self.endpointURL = endpointURL
         self.bearerToken = bearerToken
         self.webhookDestination = webhookDestination
         self.resolveTimeout = resolveTimeout
         self.downloadTimeout = downloadTimeout
+        self.session = session
     }
 
-    public func ingest(item: ShareItem, localFileURL: URL?) async throws {
-        guard let sourceURL = item.sourceURL else {
-            throw IngestError.missingNeedsResolver("Missing URL to resolve")
-        }
+    public func makeResolveRequest(for sourceURL: String) throws -> URLRequest {
         var request = URLRequest(url: endpointURL, timeoutInterval: resolveTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -318,7 +380,15 @@ public struct ResolverEndpointDestination: IngestDestination {
             "file_url": sourceURL,
             "source": "ios-share"
         ])
-        let (data, resp) = try await URLSession.shared.data(for: request)
+        return request
+    }
+
+    public func ingest(item: ShareItem, localFileURL: URL?) async throws {
+        guard let sourceURL = item.sourceURL else {
+            throw IngestError.missingNeedsResolver("Missing URL to resolve")
+        }
+        let request = try makeResolveRequest(for: sourceURL)
+        let (data, resp) = try await session.data(for: request)
         guard let http = resp as? HTTPURLResponse else {
             throw IngestError.missingNeedsResolver("Invalid resolver response")
         }
@@ -339,13 +409,18 @@ public struct ResolverEndpointDestination: IngestDestination {
         }
 
         // Stream media directly to a temp file on disk to stay well within Share Extension memory limits.
-        let dlConfig = URLSessionConfiguration.ephemeral
-        dlConfig.timeoutIntervalForRequest = resolveTimeout
-        dlConfig.timeoutIntervalForResource = downloadTimeout
-        let dlSession = URLSession(configuration: dlConfig)
-        defer { dlSession.finishTasksAndInvalidate() }
-
-        let (downloadedURL, fileResp) = try await dlSession.download(from: resolvedURL)
+        let downloadedURL: URL
+        let fileResp: URLResponse
+        if session === URLSession.shared {
+            let dlConfig = URLSessionConfiguration.ephemeral
+            dlConfig.timeoutIntervalForRequest = resolveTimeout
+            dlConfig.timeoutIntervalForResource = downloadTimeout
+            let dlSession = URLSession(configuration: dlConfig)
+            defer { dlSession.finishTasksAndInvalidate() }
+            (downloadedURL, fileResp) = try await dlSession.download(from: resolvedURL)
+        } else {
+            (downloadedURL, fileResp) = try await session.download(from: resolvedURL)
+        }
         defer { try? FileManager.default.removeItem(at: downloadedURL) }
 
         if let fileHTTP = fileResp as? HTTPURLResponse, !(200...299).contains(fileHTTP.statusCode) {
@@ -393,6 +468,8 @@ public final class ShareQueue {
 
     /// Optional custom destination override for testing.
     public var customDestination: IngestDestination?
+    /// URLSession used for resolver and webhook requests (injectable for unit tests).
+    public var urlSession: URLSession = .shared
 
     private var queueFileURL: URL { containerURL.appendingPathComponent("queue.json") }
     private var configFileURL: URL { containerURL.appendingPathComponent("config.json") }
@@ -638,7 +715,7 @@ public final class ShareQueue {
                     if customDestination == nil, let webhookURL = config.validWebhookURL {
                         updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
                         do {
-                            try await DiscordWebhookDestination(webhookURL: webhookURL).postLink(item: item)
+                            try await DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession).postLink(item: item)
                             updateItem(id, status: .linkOnly, detail: "Posted link (no media imported)")
                         } catch {
                             updateItem(id, status: .failed, detail: error.localizedDescription)
@@ -648,7 +725,7 @@ public final class ShareQueue {
                     updateItem(id, status: .failed, detail: "Download failed: \(error.localizedDescription)")
                     return
                 }
-            } else if customDestination == nil && config.validResolverURL == nil {
+            } else if customDestination == nil && !Self.isYouTubeURL(url) && config.resolverTarget(for: url) == nil {
                 // Probe Content-Type with a lightweight HEAD request in case a bare URL serves direct media.
                 if let (fileName, mime) = try? await probeAndDownloadIfDirectMedia(from: url, itemID: id) {
                     updateItem(id, status: .queued, detail: "Downloaded media from URL", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
@@ -687,7 +764,7 @@ public final class ShareQueue {
             )
             return
         }
-        let webhookDest = DiscordWebhookDestination(webhookURL: webhookURL)
+        let webhookDest = DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession)
 
         if item.localFileName != nil {
             updateItem(id, status: .uploading, detail: "Uploading to Discord webhook…")
@@ -708,12 +785,15 @@ public final class ShareQueue {
         }
 
         // Social / page link without local media bytes: try resolver first, fall back to plain link on any failure.
-        if let resolverURL = config.validResolverURL {
+        if let sourceURLString = item.sourceURL,
+           let sourceURL = URL(string: sourceURLString),
+           let target = config.resolverTarget(for: sourceURL) {
             updateItem(id, status: .downloading, detail: "Resolving media…")
             let resolverDest = ResolverEndpointDestination(
-                endpointURL: resolverURL,
-                bearerToken: config.validResolverKey,
-                webhookDestination: webhookDest
+                endpointURL: target.endpointURL,
+                bearerToken: target.bearerToken,
+                webhookDestination: webhookDest,
+                session: urlSession
             )
             do {
                 try await resolverDest.ingest(item: item, localFileURL: nil)
@@ -819,6 +899,22 @@ public final class ShareQueue {
     }
 
     // MARK: - Helpers
+
+    public nonisolated static let youtubeHosts: Set<String> = [
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+        "music.youtube.com",
+    ]
+
+    public nonisolated static func isYouTubeURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else {
+            return false
+        }
+        return youtubeHosts.contains(host)
+    }
 
     public nonisolated static let directMediaExtensions: Set<String> = [
         "mp4", "mov", "m4v", "webm", "gif", "jpg", "jpeg", "png", "webp", "heic", "mp3", "m4a", "wav"

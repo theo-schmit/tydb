@@ -17,6 +17,8 @@ struct MenuSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
+    @State private var youtubeResolverURL: String = ShareQueue.shared.config.youtubeResolverEndpointURL
+    @State private var youtubeResolverKey: String = ShareQueue.shared.config.youtubeResolverKey
     @State private var refreshRate: WidgetRefreshInterval = WidgetSharedStore.shared.widgetRefreshInterval
     @State private var liveActivityEnabled: Bool = false
     @State private var activitiesAuthorized: Bool = true
@@ -174,8 +176,21 @@ struct MenuSheet: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .accessibilityIdentifier("resolverURLField")
+            TextField("YouTube Resolver URL (optional)", text: $youtubeResolverURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .accessibilityIdentifier("youtubeResolverURLField")
+            SecureField("YouTube Resolver Key (optional)", text: $youtubeResolverKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("youtubeResolverKeyField")
             Button("Save & Retry Queue") {
-                queue.saveConfig(IngestConfig(resolverEndpointURL: resolverURL))
+                var updated = queue.config
+                updated.resolverEndpointURL = resolverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                updated.youtubeResolverEndpointURL = youtubeResolverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                updated.youtubeResolverKey = youtubeResolverKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                queue.saveConfig(updated)
                 Task { await queue.processPending(retryLinkOnly: true) }
             }
             .accessibilityIdentifier("saveDestinationButton")
