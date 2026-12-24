@@ -112,6 +112,8 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
     public var mimeType: String?
     public var status: Status
     public var statusDetail: String?
+    /// The plain link has been posted to the channel once; retries may upload media but never post it again.
+    public var linkPosted: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -582,16 +584,18 @@ public final class ShareQueue {
     @discardableResult
     public func enqueueURL(_ url: URL) -> ShareItem {
         reload()
-        if let existing = items.first(where: { $0.sourceURL == url.absoluteString && $0.status != .failed && $0.status != .linkOnly }) {
+        // A link-only item is reused: sharing the same URL again must not post its link a second time.
+        if let existing = items.first(where: { $0.sourceURL == url.absoluteString && ($0.status != .failed || $0.linkPosted == true) }) {
             return existing
         }
         let isDirect = Self.looksLikeDirectMediaURL(url)
+        let ownSite = Self.isTyDBLink(url.absoluteString)
         let item = ShareItem(
             kind: isDirect ? .directMediaURL : .socialLink,
             title: url.host.map { "\($0)\(url.path)" } ?? url.absoluteString,
             sourceURL: url.absoluteString,
-            status: .queued,
-            statusDetail: isDirect ? "Queued direct media download" : "Queued link"
+            status: ownSite ? .uploaded : .queued,
+            statusDetail: ownSite ? Self.ownSiteDetail : isDirect ? "Queued direct media download" : "Queued link"
         )
         items.insert(item, at: 0)
         saveQueue()
@@ -631,6 +635,9 @@ public final class ShareQueue {
         isProcessing = true
         defer { isProcessing = false }
         reload()
+        for item in items where Self.isTyDBLink(item.sourceURL) && item.status != .uploaded {
+            updateItem(item.id, status: .uploaded, detail: Self.ownSiteDetail)
+        }
         for item in items where item.status != .uploaded
             && (retryLinkOnly || item.status != .linkOnly)
             && item.status != .uploading
@@ -642,6 +649,13 @@ public final class ShareQueue {
     public func processItem(id: UUID) async {
         reload()
         guard var item = items.first(where: { $0.id == id }) else { return }
+        if Self.isTyDBLink(item.sourceURL) {
+            updateItem(id, status: .uploaded, detail: Self.ownSiteDetail)
+            return
+        }
+        // Uploaded, or owned by an upload in flight (possibly the background session): never send it again.
+        guard item.status != .uploaded, item.status != .uploading else { return }
+        if item.status == .linkOnly, item.linkPosted != true { markLinkPosted(id) }   // queued before the flag existed
 
         // Step 1: If this item has no local file yet, inspect/download if it's a direct media URL.
         if item.localFileName == nil, let source = item.sourceURL, let url = URL(string: source) {
@@ -653,13 +667,7 @@ public final class ShareQueue {
                     updateItem(id, status: .queued, detail: "Downloaded to shared queue", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
                 } catch {
                     if customDestination == nil, let webhookURL = config.validWebhookURL {
-                        updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
-                        do {
-                            try await DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession).postLink(item: item)
-                            updateItem(id, status: .linkOnly, detail: "Posted link (no media imported)")
-                        } catch {
-                            updateItem(id, status: .failed, detail: error.localizedDescription)
-                        }
+                        await postLinkOnce(DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession), id: id, detail: "Posted link (no media imported)")
                         return
                     }
                     updateItem(id, status: .failed, detail: "Download failed: \(error.localizedDescription)")
@@ -712,13 +720,9 @@ public final class ShareQueue {
                 try await webhookDest.ingest(item: item, localFileURL: localFileURL)
                 updateItem(id, status: .uploaded, detail: "Uploaded to tyDB Discord channel")
             } catch IngestError.fileTooLarge where item.sourceURL != nil {
-                do {
-                    try await webhookDest.postLink(item: item)
-                    updateItem(id, status: .linkOnly, detail: "Posted link — file exceeded upload limit (no media imported)")
-                } catch {
-                    updateItem(id, status: .failed, detail: error.localizedDescription)
-                }
+                await postLinkOnce(webhookDest, id: id, detail: "Posted link — file exceeded upload limit (no media imported)")
             } catch {
+                if Task.isCancelled { return }   // share sheet closed: its background upload owns the item now
                 updateItem(id, status: .failed, detail: error.localizedDescription)
             }
             return
@@ -743,13 +747,30 @@ public final class ShareQueue {
             }
         }
 
+        await postLinkOnce(webhookDest, id: id, detail: "Posted link (no media imported)")
+    }
+
+    /// Posts the plain link unless it was posted before; a retry that still can't import media just stays link-only.
+    private func postLinkOnce(_ webhookDest: DiscordWebhookDestination, id: UUID, detail: String) async {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        if item.linkPosted == true {
+            updateItem(id, status: .linkOnly, detail: "Link already posted (no media imported)")
+            return
+        }
         updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
         do {
             try await webhookDest.postLink(item: item)
-            updateItem(id, status: .linkOnly, detail: "Posted link (no media imported)")
+            markLinkPosted(id)
+            updateItem(id, status: .linkOnly, detail: detail)
         } catch {
             updateItem(id, status: .failed, detail: error.localizedDescription)
         }
+    }
+
+    private func markLinkPosted(_ id: UUID) {
+        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        items[idx].linkPosted = true
+        saveQueue()
     }
 
     /// Hands off a pending webhook upload to a background URLSession shared across the App Group
@@ -792,6 +813,8 @@ public final class ShareQueue {
         let session = URLSession(configuration: bgConfig)
         let task = session.uploadTask(with: request, fromFile: bodyFileURL)
         task.resume()
+        // The background session posts the file; mark it so the app's normal processing never uploads it again.
+        updateItem(id, status: .uploading, detail: "Uploading in background…")
     }
 
     private func downloadMedia(from url: URL, itemID: UUID) async throws -> (String, String) {
@@ -838,6 +861,14 @@ public final class ShareQueue {
     }
 
     // MARK: - Helpers
+
+    public nonisolated static let ownSiteDetail = "Already on tyDB"
+
+    /// Links to tyDB's own site are already in the archive: never resolve or repost them.
+    public nonisolated static func isTyDBLink(_ raw: String?) -> Bool {
+        guard let host = raw.flatMap(URL.init(string:))?.host?.lowercased() else { return false }
+        return host == "memes.marcomiralles.com" || host.hasSuffix(".memes.marcomiralles.com")
+    }
 
     public nonisolated static let directMediaExtensions: Set<String> = [
         "mp4", "mov", "m4v", "webm", "gif", "jpg", "jpeg", "png", "webp", "heic", "mp3", "m4a", "wav"
