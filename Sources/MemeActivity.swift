@@ -43,11 +43,14 @@ public struct MemeActivityAttributes: ActivityAttributes {
             var out = self
             out.thumb = nil
             guard let jpeg else { return out }
-            for height in [180, 150, 128, 108, 90, 72] {
-                for quality in [0.6, 0.45, 0.3] as [CGFloat] {
-                    guard let small = WidgetSharedStore.downsampleToFitBox(
-                        data: jpeg, maxWidth: height * 2, maxHeight: height, quality: quality
-                    )?.jpeg else { continue }
+            for height in [240, 200, 180, 150, 128, 108, 90, 72] {
+                guard let base = WidgetSharedStore.downsampleToFitBox(
+                    data: jpeg, maxWidth: height * 2, maxHeight: height, quality: 0.9
+                )?.jpeg else { continue }
+                // ponytail: JPEG only. HEIC fits about twice the detail but may need a hardware decoder the
+                // Live Activity sandbox lacks; try it once JPEG is proven on device.
+                let encodings = [0.6, 0.45, 0.3].compactMap { UIImage(data: base)?.jpegData(compressionQuality: $0) }
+                for small in encodings {
                     var candidate = self
                     candidate.thumb = small
                     if let encoded = try? JSONEncoder().encode(candidate), encoded.count <= Self.inlineStateBudget {
