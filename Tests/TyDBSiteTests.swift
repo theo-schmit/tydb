@@ -27,8 +27,8 @@ final class TyDBSiteTests: XCTestCase {
     /// URLSession POST into a GET, while the tyDB session keeps POST + body; GET (widget) follows either way.
     func testRealRedirectServer() async throws {
         let base = "http://127.0.0.1:8765"
-        guard (try? await URLSession.shared.data(from: URL(string: base + "/new/ping")!)) != nil else {
-            throw XCTSkip("redirect server not running")
+        do { _ = try await URLSession.shared.data(from: URL(string: base + "/new/ping")!) } catch {
+            throw XCTSkip("redirect server not reachable: \(error)")
         }
         func post(_ session: URLSession) async throws -> [String: String] {
             var r = URLRequest(url: URL(string: base + "/old/api/feedback")!)
