@@ -12,19 +12,53 @@ public struct MemeActivityAttributes: ActivityAttributes {
         public var mediaType: String   // "image" | "video"
         public var url: String
         public var imageVersion: Int
+        /// A tiny JPEG of the meme carried inside the activity's own data. The Live Activity draws in a
+        /// sandbox that cannot reach the Keychain on device (it reads fail with -25291, errSecNotAvailable),
+        /// but this state always arrives, so the image comes with the title. Apple caps attributes + state
+        /// at 4 KB combined; `withInlineThumb` keeps the encoded state under `inlineStateBudget`.
+        public var thumb: Data?
 
         public init(
             memeId: String,
             title: String,
             mediaType: String,
             url: String,
-            imageVersion: Int
+            imageVersion: Int,
+            thumb: Data? = nil
         ) {
             self.memeId = memeId
             self.title = title
             self.mediaType = mediaType
             self.url = url
             self.imageVersion = imageVersion
+            self.thumb = thumb
+        }
+
+        /// Encoded-state ceiling, leaving room under Apple's 4 KB for the (empty) attributes and framing.
+        public static let inlineStateBudget = 3_600
+
+        /// This state plus the largest inline thumbnail of `jpeg` (180 px tall down to 72) whose encoded
+        /// state, measured with the real encoder (base64 + escaped slashes), stays within budget.
+        public func withInlineThumb(from jpeg: Data?) -> Self {
+            var out = self
+            out.thumb = nil
+            guard let jpeg else { return out }
+            for height in [240, 200, 180, 150, 128, 108, 90, 72] {
+                guard let base = WidgetSharedStore.downsampleToFitBox(
+                    data: jpeg, maxWidth: height * 2, maxHeight: height, quality: 0.9
+                )?.jpeg else { continue }
+                // ponytail: JPEG only. HEIC fits about twice the detail but may need a hardware decoder the
+                // Live Activity sandbox lacks; try it once JPEG is proven on device.
+                let encodings = [0.6, 0.45, 0.3].compactMap { UIImage(data: base)?.jpegData(compressionQuality: $0) }
+                for small in encodings {
+                    var candidate = self
+                    candidate.thumb = small
+                    if let encoded = try? JSONEncoder().encode(candidate), encoded.count <= Self.inlineStateBudget {
+                        return candidate
+                    }
+                }
+            }
+            return out
         }
     }
 
@@ -121,7 +155,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             mediaType: meme.mediaType.rawValue,
             url: meme.url,
             imageVersion: version
-        )
+        ).withInlineThumb(from: picked.lockJPEG)
         _ = try Activity<MemeActivityAttributes>.request(
             attributes: MemeActivityAttributes(),
             content: ActivityContent(state: state, staleDate: nil),
@@ -170,7 +204,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
                 mediaType: next.mediaType.rawValue,
                 url: next.url,
                 imageVersion: fastPicked.imageVersion
-            )
+            ).withInlineThumb(from: fastPicked.lockJPEG)
             let content = ActivityContent(state: newState, staleDate: nil)
             for activity in activities {
                 await activity.update(content)
@@ -194,7 +228,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             mediaType: next.mediaType.rawValue,
             url: next.url,
             imageVersion: picked.imageVersion
-        )
+        ).withInlineThumb(from: picked.lockJPEG)
         let content = ActivityContent(state: newState, staleDate: nil)
         for activity in activities {
             await activity.update(content)
@@ -209,6 +243,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     private struct PickedMeme {
         let meme: CachedMeme
         let imageVersion: Int
+        var lockJPEG: Data? = nil
     }
 
     private func pickAndDownloadMeme(excluding currentId: String?) async throws -> PickedMeme {
@@ -276,7 +311,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             if let refilled = try? await fetchFreshBatch(count: Self.batchCount), !refilled.isEmpty {
                 let refilledOthers = refilled.filter { $0.id != winner.meme.id }
                 store.sharedMemeBatch = refilledOthers + [winner.meme]
-                return PickedMeme(meme: winner.meme, imageVersion: version)
+                return PickedMeme(meme: winner.meme, imageVersion: version, lockJPEG: winner.lockJPEG)
             }
         }
         if let currentId, let cur = updatedBatch.first(where: { $0.id == currentId }) {
@@ -284,7 +319,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         }
         remaining.append(winner.meme)
         store.sharedMemeBatch = remaining
-        return PickedMeme(meme: winner.meme, imageVersion: version)
+        return PickedMeme(meme: winner.meme, imageVersion: version, lockJPEG: winner.lockJPEG)
     }
 
     private func prefetchLockURL(for id: String) -> URL {
@@ -316,7 +351,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             }
             remaining.append(candidate)
             store.sharedMemeBatch = remaining
-            return PickedMeme(meme: candidate, imageVersion: version)
+            return PickedMeme(meme: candidate, imageVersion: version, lockJPEG: lockJPEG)
         }
         return nil
     }

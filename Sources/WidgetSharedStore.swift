@@ -499,6 +499,8 @@ public final class WidgetSharedStore: @unchecked Sendable {
 
     // MARK: - Downsampling helpers
 
+
+
     /// Downsamples image data so that the resulting JPEG fits strictly inside `surface.maxPixelSize`
     /// (both width AND height, preserving aspect ratio with zero cropping and applying EXIF orientation).
     public static func downsampleForLiveActivity(

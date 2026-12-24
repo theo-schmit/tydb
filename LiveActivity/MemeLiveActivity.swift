@@ -3,13 +3,14 @@ import AppIntents
 import SwiftUI
 import UIKit
 import WidgetKit
+import os
 
 /// Lock Screen banner and Dynamic Island Live Activity for a random tyDB meme.
 /// Coexists cleanly with `DownloadLiveActivity`.
 struct MemeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MemeActivityAttributes.self) { context in
-            let read = WidgetSharedStore.shared.loadLiveActivityImageAndReason(for: .lockScreen)
+            let read = liveActivityMedia(for: .lockScreen, state: context.state)
             MemeLockScreenView(state: context.state, image: read.image, reason: read.reason)
             .widgetURL(memeURL(for: context.state))
             .activityBackgroundTint(.black)
@@ -17,7 +18,7 @@ struct MemeLiveActivity: Widget {
         } dynamicIsland: { context in
             let state = context.state
             let isVideo = state.mediaType == CachedMeme.MediaType.video.rawValue
-            let islandRead = WidgetSharedStore.shared.loadLiveActivityImageAndReason(for: .expandedIsland)
+            let islandRead = liveActivityMedia(for: .expandedIsland, state: state)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
@@ -44,6 +45,28 @@ struct MemeLiveActivity: Widget {
         URL(string: state.url)
             ?? URL(string: "https://memes.marcomiralles.com/v/\(state.memeId)")!
     }
+}
+
+private let mediaLog = Logger(subsystem: "com.theoschmit.estudio.tydb", category: "live-activity")
+
+/// The image to draw and a short line saying where it came from. The sharp Keychain copy is tried first,
+/// but on device the Live Activity's sandbox cannot reach the Keychain (-25291, errSecNotAvailable), so the
+/// small thumbnail carried in the activity's own state is the one that normally shows.
+func liveActivityMedia(
+    for surface: LiveActivitySurface,
+    state: MemeActivityAttributes.ContentState
+) -> (image: UIImage?, reason: String) {
+    let kc = WidgetSharedStore.shared.loadLiveActivityImageAndReason(for: surface)
+    let result: (image: UIImage?, reason: String)
+    if let image = kc.image {
+        result = (image, "src=keychain \(kc.reason)")
+    } else if let thumb = state.thumb, let image = UIImage(data: thumb) {
+        result = (image, "src=state \(thumb.count)B \(Int(image.size.width))x\(Int(image.size.height)) kc \(kc.reason)")
+    } else {
+        result = (nil, "src=none thumb=\(state.thumb?.count ?? 0)B kc \(kc.reason)")
+    }
+    mediaLog.notice("\(surface.rawValue, privacy: .public) \(result.reason, privacy: .public)")
+    return result
 }
 
 /// Lock Screen Live Activity (160pt max height, plain black background).
