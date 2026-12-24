@@ -49,14 +49,14 @@ struct MemeLiveActivity: Widget {
 
 private let mediaLog = Logger(subsystem: "com.theoschmit.estudio.tydb", category: "live-activity")
 
-/// The image to draw and a short line saying where it came from. The sharp Keychain copy is tried first,
-/// but on device the Live Activity's sandbox cannot reach the Keychain (-25291, errSecNotAvailable), so the
-/// small thumbnail carried in the activity's own state is the one that normally shows.
+/// The image to draw and a short line saying where it came from: the sharp App Group file for this exact
+/// meme + image version first, then the Keychain (unreachable from the Live Activity sandbox on device,
+/// -25291), then the small thumbnail carried in the activity's own state.
 func liveActivityMedia(
     for surface: LiveActivitySurface,
     state: MemeActivityAttributes.ContentState
 ) -> (image: UIImage?, reason: String) {
-    let group = WidgetSharedStore.loadGroupImage(for: surface)
+    let group = WidgetSharedStore.loadGroupImage(for: surface, memeID: state.memeId, version: state.imageVersion)
     if let image = group.image {
         mediaLog.notice("\(surface.rawValue, privacy: .public) src=\(group.reason, privacy: .public)")
         return (image, "src=\(group.reason) \(WidgetSharedStore.buildTag)")
@@ -68,7 +68,7 @@ func liveActivityMedia(
     } else if let thumb = state.thumb, let image = UIImage(data: thumb) {
         result = (image, "src=state \(thumb.count)B \(Int(image.size.width))x\(Int(image.size.height)) \(group.reason) kc \(kc.reason)")
     } else {
-        result = (nil, "src=none thumb=\(state.thumb?.count ?? 0)B kc \(kc.reason)")
+        result = (nil, "src=none thumb=\(state.thumb?.count ?? 0)B \(group.reason) kc \(kc.reason)")
     }
     mediaLog.notice("\(surface.rawValue, privacy: .public) \(result.reason, privacy: .public)")
     return result

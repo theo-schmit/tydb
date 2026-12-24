@@ -188,6 +188,34 @@ final class WidgetAndLiveActivityTests: XCTestCase {
         XCTAssertFalse(diag.contains("=none"), diag)
     }
 
+    func testAppGroupImageOnlyMatchesItsOwnMemeAndVersion() throws {
+        let store = WidgetSharedStore(service: "com.theoschmit.estudio.tydb.test.\(UUID().uuidString)")
+        defer { store.clearLiveActivityData() }
+        let jpeg = try XCTUnwrap(makeSyntheticMemeImage(pixelWidth: 600, pixelHeight: 300, label: "A", accent: .systemBlue)
+            .jpegData(compressionQuality: 0.8))
+
+        let v1 = store.saveLiveActivityImages(lockScreenJPEG: jpeg, islandJPEG: jpeg, memeID: "111")
+        let hit = WidgetSharedStore.loadGroupImage(for: .lockScreen, memeID: "111", version: v1)
+        try XCTSkipIf(hit.reason == "group unavailable", "no App Group in this test host")
+        XCTAssertNotNil(hit.image, hit.reason)
+        XCTAssertTrue(hit.reason.hasPrefix("group 600x300"), hit.reason)
+
+        // A new meme replaces the pair: the old meme/version no longer resolves, so a stale picture
+        // can never sit under a new title.
+        let v2 = store.saveLiveActivityImages(lockScreenJPEG: jpeg, islandJPEG: jpeg, memeID: "222")
+        XCTAssertNotNil(WidgetSharedStore.loadGroupImage(for: .expandedIsland, memeID: "222", version: v2).image)
+        let old = WidgetSharedStore.loadGroupImage(for: .lockScreen, memeID: "111", version: v1)
+        XCTAssertNil(old.image); XCTAssertEqual(old.reason, "group stale")
+        XCTAssertNil(WidgetSharedStore.loadGroupImage(for: .lockScreen, memeID: "222", version: v1).image)
+
+        // Over the presentation limit is refused, like the Keychain path.
+        let big = try XCTUnwrap(makeSyntheticMemeImage(pixelWidth: 1200, pixelHeight: 900, label: "big", accent: .systemRed)
+            .jpegData(compressionQuality: 0.8))
+        let v3 = store.saveLiveActivityImages(lockScreenJPEG: big, islandJPEG: big, memeID: "333")
+        let tooBig = WidgetSharedStore.loadGroupImage(for: .lockScreen, memeID: "333", version: v3)
+        XCTAssertNil(tooBig.image); XCTAssertTrue(tooBig.reason.hasPrefix("group too big"), tooBig.reason)
+    }
+
     func testOversizedLegacyImageIsRejectedInsteadOfBlankingLiveActivity() throws {
         let store = WidgetSharedStore(service: "com.theoschmit.estudio.tydb.test.\(UUID().uuidString)")
         defer { store.clearLiveActivityData() }

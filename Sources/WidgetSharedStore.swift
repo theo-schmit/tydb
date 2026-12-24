@@ -296,9 +296,8 @@ public final class WidgetSharedStore: @unchecked Sendable {
     /// records a compact diagnostic line (dimensions, bytes, Keychain OSStatus — no private data),
     /// and returns the incremented `imageVersion`.
     @discardableResult
-    public func saveLiveActivityImages(lockScreenJPEG: Data, islandJPEG: Data) -> Int {
-        Self.saveGroupImages(lockScreenJPEG: lockScreenJPEG, islandJPEG: islandJPEG)
-        return lock.withLock {
+    public func saveLiveActivityImages(lockScreenJPEG: Data, islandJPEG: Data, memeID: String? = nil) -> Int {
+        let version: Int = lock.withLock {
             let lockStatus = keychainWrite(lockScreenJPEG, account: Account.liveActivityImage)
             let islandStatus = keychainWrite(islandJPEG, account: Account.liveActivityIslandImage)
             _ = keychainWrite(
@@ -337,6 +336,12 @@ public final class WidgetSharedStore: @unchecked Sendable {
             _ = keychainWrite(Data("\(nextVersion)".utf8), account: Account.liveActivityImageVersion)
             return nextVersion
         }
+        if let memeID {
+            Self.saveGroupImages(lockScreenJPEG: lockScreenJPEG, islandJPEG: islandJPEG, memeID: memeID, version: version)
+        } else {
+            Self.deleteGroupImages()
+        }
+        return version
     }
 
     @discardableResult
@@ -347,30 +352,64 @@ public final class WidgetSharedStore: @unchecked Sendable {
         return saveLiveActivityImages(lockScreenJPEG: jpegData, islandJPEG: islandJPEG)
     }
 
-    // MARK: - App Group copy (needs the App Group on both App IDs; the Live Activity sandbox can read files there)
+    // MARK: - App Group copy (the Live Activity sandbox cannot reach the Keychain on device, -25291,
+    // but can read the shared App Group container). One pair of files, named for the meme and image
+    // version they belong to, so an activity never draws an old meme's picture under a new title.
 
     static let appGroupID = "group.com.theoschmit.estudio.tydb"
 
-    private static func groupImageURL(for surface: LiveActivitySurface) -> URL? {
+    private static var groupDir: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
-            .appendingPathComponent("live-activity-\(surface.rawValue).jpg")
+            .appendingPathComponent("live-activity", isDirectory: true)
     }
 
-    /// Writes both surface images to the App Group container (atomic, readable after first unlock).
-    public static func saveGroupImages(lockScreenJPEG: Data, islandJPEG: Data) {
-        for (surface, data) in [(LiveActivitySurface.lockScreen, lockScreenJPEG), (.expandedIsland, islandJPEG)] {
-            guard let url = groupImageURL(for: surface) else { return }
-            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    static func groupFileName(surface: LiveActivitySurface, memeID: String, version: Int) -> String {
+        let safeID = memeID.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        return "\(surface.rawValue)-\(safeID)-v\(version).jpg"
+    }
+
+    /// Writes both surface images (atomic, readable after first unlock) and removes the previous pair.
+    static func saveGroupImages(lockScreenJPEG: Data, islandJPEG: Data, memeID: String, version: Int) {
+        guard let dir = groupDir else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let keep = [
+            (LiveActivitySurface.lockScreen, lockScreenJPEG),
+            (.expandedIsland, islandJPEG),
+        ].compactMap { surface, data -> String? in
+            let name = groupFileName(surface: surface, memeID: memeID, version: version)
+            let ok = (try? data.write(to: dir.appendingPathComponent(name),
+                                      options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+            return ok ? name : nil
+        }
+        for old in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where !keep.contains(old) {
+            try? fm.removeItem(at: dir.appendingPathComponent(old))
         }
     }
 
-    /// The App Group image for `surface` and a short reason ("group ok 690x468 61KB" / "group none").
-    public static func loadGroupImage(for surface: LiveActivitySurface) -> (image: UIImage?, reason: String) {
-        guard let url = groupImageURL(for: surface) else { return (nil, "group unavailable") }
-        guard let data = try? Data(contentsOf: url), let image = UIImage(data: data, scale: surface.scale) else {
-            return (nil, "group none")
+    static func deleteGroupImages() {
+        if let dir = groupDir { try? FileManager.default.removeItem(at: dir) }
+    }
+
+    /// The App Group image for this meme + image version, or nil with a short reason. Same size guard
+    /// as the Keychain path: iOS drops an over-large Live Activity image.
+    public static func loadGroupImage(
+        for surface: LiveActivitySurface, memeID: String, version: Int
+    ) -> (image: UIImage?, reason: String) {
+        guard let dir = groupDir else { return (nil, "group unavailable") }
+        let url = dir.appendingPathComponent(groupFileName(surface: surface, memeID: memeID, version: version))
+        guard let data = try? Data(contentsOf: url) else {
+            let others = (try? FileManager.default.contentsOfDirectory(atPath: dir.path).count) ?? 0
+            return (nil, others > 0 ? "group stale" : "group none")
         }
-        return (image, "group ok \(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0) \(data.count / 1024)KB")
+        guard let image = UIImage(data: data, scale: surface.scale), let cg = image.cgImage else {
+            return (nil, "group decode-fail \(data.count / 1024)KB")
+        }
+        let limit = surface.presentationLimitPixels
+        guard CGFloat(cg.width) <= limit.width, CGFloat(cg.height) <= limit.height else {
+            return (nil, "group too big \(cg.width)x\(cg.height)")
+        }
+        return (image, "group \(cg.width)x\(cg.height) \(data.count / 1024)KB")
     }
 
     public func loadLiveActivityImageData(for surface: LiveActivitySurface = .lockScreen) -> Data? {
@@ -461,12 +500,6 @@ public final class WidgetSharedStore: @unchecked Sendable {
                 readDiag ?? "read lockScreen=\(none)",
                 islandReadDiag ?? "read expandedIsland=\(none)",
             ].joined(separator: " | ")
-        }
-    }
-
-    static func deleteGroupImages() {
-        for surface in [LiveActivitySurface.lockScreen, .expandedIsland] {
-            if let url = groupImageURL(for: surface) { try? FileManager.default.removeItem(at: url) }
         }
     }
 
