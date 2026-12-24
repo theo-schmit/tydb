@@ -173,8 +173,9 @@ public struct DiscordWebhookDestination: IngestDestination {
         self.session = session
     }
 
-    public static func messageContent(for item: ShareItem) -> String {
-        item.sourceURL.map { "Shared via tyDB iOS (\($0))" } ?? "Shared via tyDB iOS"
+    public static func messageContent(for item: ShareItem, sharerName: String? = SharerName.current) -> String {
+        let text = sharerName.map { "Shared by \(SharerName.escaped($0)) via tyDB iOS" } ?? "Shared via tyDB iOS"
+        return item.sourceURL.map { "\(text) (\($0))" } ?? text
     }
 
     public func ingest(item: ShareItem, localFileURL: URL?) async throws {
@@ -217,7 +218,8 @@ public struct DiscordWebhookDestination: IngestDestination {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "content": Self.messageContent(for: item)
+            "content": Self.messageContent(for: item),
+            "allowed_mentions": ["parse": [String]()]   // a typed name must never ping anyone
         ])
         let (respData, resp) = try await session.data(for: request)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -243,7 +245,7 @@ public struct DiscordWebhookDestination: IngestDestination {
         let inHandle = try FileHandle(forReadingFrom: fileURL)
         defer { try? inHandle.close() }
 
-        if let payloadJSON = try? JSONSerialization.data(withJSONObject: ["content": content]) {
+        if let payloadJSON = try? JSONSerialization.data(withJSONObject: ["content": content, "allowed_mentions": ["parse": [String]()]]) {
             try outHandle.write(contentsOf: Data("--\(boundary)\r\n".utf8))
             try outHandle.write(contentsOf: Data("Content-Disposition: form-data; name=\"payload_json\"\r\n".utf8))
             try outHandle.write(contentsOf: Data("Content-Type: application/json\r\n\r\n".utf8))
@@ -268,7 +270,7 @@ public struct DiscordWebhookDestination: IngestDestination {
         fileData: Data
     ) -> Data {
         var body = Data()
-        let payloadJSON = try? JSONSerialization.data(withJSONObject: ["content": content])
+        let payloadJSON = try? JSONSerialization.data(withJSONObject: ["content": content, "allowed_mentions": ["parse": [String]()]])
         if let payloadJSON {
             body.append("--\(boundary)\r\n".data(using: .utf8)!)
             body.append("Content-Disposition: form-data; name=\"payload_json\"\r\n".data(using: .utf8)!)

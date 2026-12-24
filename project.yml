@@ -61,6 +61,7 @@ targets:
     sources:
       - ShareExtension
       - Sources/ShareQueue.swift
+      - Sources/SharerName.swift
       - Sources/Secrets.generated.swift
     settings:
       base:
@@ -91,6 +92,7 @@ targets:
     sources:
       - Tests
       - Sources/ShareQueue.swift
+      - Sources/SharerName.swift
       - Sources/Secrets.generated.swift
       - LiveActivity/MemeWidgetViews.swift
       - LiveActivity/MemeWidget.swift
@@ -111,6 +113,7 @@ targets:
     sources:
       - UITests
       - Sources/ShareQueue.swift
+      - Sources/SharerName.swift
       - Sources/Secrets.generated.swift
     dependencies:
       - target: tyDB

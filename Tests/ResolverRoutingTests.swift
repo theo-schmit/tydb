@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 
-private final class RecordedRequestStore: @unchecked Sendable {
+final class RecordedRequestStore: @unchecked Sendable {
     private let lock = NSLock()
     private var _requests: [(request: URLRequest, body: Data?)] = []
     private var _handler: (@Sendable (URLRequest, Data?) throws -> (HTTPURLResponse, Data))?
@@ -31,7 +31,7 @@ private final class RecordedRequestStore: @unchecked Sendable {
     }
 }
 
-private final class MockURLProtocol: URLProtocol {
+final class MockURLProtocol: URLProtocol {
     static let store = RecordedRequestStore()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
