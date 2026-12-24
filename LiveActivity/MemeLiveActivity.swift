@@ -43,7 +43,7 @@ struct MemeLiveActivity: Widget {
 
     private func memeURL(for state: MemeActivityAttributes.ContentState) -> URL {
         URL(string: state.url)
-            ?? URL(string: "https://memes.marcomiralles.com/v/\(state.memeId)")!
+            ?? TyDBSite.url("/v/\(state.memeId)")
     }
 }
 

@@ -866,8 +866,7 @@ public final class ShareQueue {
 
     /// Links to tyDB's own site are already in the archive: never resolve or repost them.
     public nonisolated static func isTyDBLink(_ raw: String?) -> Bool {
-        guard let host = raw.flatMap(URL.init(string:))?.host?.lowercased() else { return false }
-        return host == "memes.marcomiralles.com" || host.hasSuffix(".memes.marcomiralles.com")
+        TyDBSite.isOwn(raw.flatMap(URL.init(string:))?.host)
     }
 
     public nonisolated static let directMediaExtensions: Set<String> = [

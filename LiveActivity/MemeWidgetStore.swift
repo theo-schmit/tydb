@@ -5,7 +5,7 @@ import UIKit
 public final class MemeWidgetStore: @unchecked Sendable {
     public static let shared = MemeWidgetStore()
 
-    private static let apiBaseURL = "https://memes.marcomiralles.com/api/widget"
+    private static let apiBaseURL = TyDBSite.url("/api/widget").absoluteString
     private static let userAgent = "tyDB-iOS/1"
     private static let maxThumbnailPixelSize = 720
     private static let jpegQuality: CGFloat = 0.82

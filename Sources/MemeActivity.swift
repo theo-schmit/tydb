@@ -70,7 +70,7 @@ public struct MemeActivityAttributes: ActivityAttributes {
 public final class MemeLiveActivityManager: @unchecked Sendable {
     public static let shared = MemeLiveActivityManager()
 
-    private static let apiBaseURL = "https://memes.marcomiralles.com/api/widget"
+    private static let apiBaseURL = TyDBSite.url("/api/widget").absoluteString
     private static let userAgent = "tyDB-iOS/1"
     private static let batchCount = 12
     /// Lock Screen Live Activities are wide (~2.2:1 at 160pt height). Prefer wide or square memes
