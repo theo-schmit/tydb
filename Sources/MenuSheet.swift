@@ -17,6 +17,7 @@ struct MenuSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
+    @State private var sharerName: String = SharerName.current ?? ""
     @State private var refreshRate: WidgetRefreshInterval = WidgetSharedStore.shared.widgetRefreshInterval
     @State private var liveActivityEnabled: Bool = false
     @State private var activitiesAuthorized: Bool = true
@@ -31,6 +32,7 @@ struct MenuSheet: View {
             List {
                 shareQueueSection
                 linkResolverSection
+                sharerNameSection
                 widgetSection
                 lockScreenSection
                 moreSection
@@ -193,6 +195,25 @@ struct MenuSheet: View {
             Text("Link Resolver")
         } footer: {
             Text("Shared links resolve media automatically and fall back to posting the plain link (not imported by Discord) if resolving fails. Leave blank to use the built-in resolver.")
+        }
+    }
+
+    private var sharerNameSection: some View {
+        Section {
+            TextField("Your name (optional)", text: $sharerName)
+                .textContentType(.givenName)
+                .textInputAutocapitalization(.words)
+                .submitLabel(.done)
+                .accessibilityIdentifier("sharerNameMenuField")
+                .onChange(of: sharerName) { _, newValue in
+                    if newValue.count > SharerName.maxLength { sharerName = String(newValue.prefix(SharerName.maxLength)) }
+                    SharerName.save(sharerName)
+                    UserDefaults.standard.set(true, forKey: SharerNamePrompt.askedKey)
+                }
+        } header: {
+            Text("Shared By")
+        } footer: {
+            Text("Added to the Discord post when you share something, so we know who sent it. Only for logging and not linked to memes in tyDB. Clear it to share without a name.")
         }
     }
 

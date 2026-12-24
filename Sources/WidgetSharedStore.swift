@@ -39,7 +39,7 @@ public struct CachedMeme: Codable, Hashable, Sendable {
         title: "A meme from the library, loading now",
         mediaType: .image,
         thumbnailUrl: "",
-        url: "https://memes.marcomiralles.com/",
+        url: TyDBSite.origin.absoluteString,
         aspectRatio: 1.0
     )
 }

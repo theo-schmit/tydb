@@ -179,7 +179,7 @@ extension UIWindow {
     }
 
     static func endpointURL() -> URL {
-        URL(string: "/api/feedback", relativeTo: home)!.absoluteURL
+        URL(string: "/api/feedback", relativeTo: home)!.absoluteURL   // POST survives an old→new host redirect (TyDBSite.session)
     }
 
     static func submit(comment: String, webView: WKWebView?, shot: UIImage?) async throws {
@@ -208,7 +208,7 @@ extension UIWindow {
         request.setValue("tyDB-iOS/1", forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONEncoder().encode(payload)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TyDBSite.session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let serverMessage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String

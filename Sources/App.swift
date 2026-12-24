@@ -3,18 +3,18 @@ import WebKit
 import os
 
 /// The production site. A thin wrapper: the app is the site, nothing is bundled.
-let site = URL(string: "https://memes.marcomiralles.com/")!
+let site = TyDBSite.origin
 /// Where the app opens: the feed itself, already playing. The bare address is the splash, which waits for a tap;
 /// it is still there behind the wordmark.
-let feed = URL(string: "https://memes.marcomiralles.com/?view=scrolling")!
+let feed = TyDBSite.url("/?view=scrolling")
 #if DEBUG
 /// UI tests point the app elsewhere (`-tydbHome https://offline.invalid/` for the error screen).
 let home = UserDefaults.standard.string(forKey: "tydbHome").flatMap(URL.init(string:)) ?? feed
 #else
 let home = feed
 #endif
-/// Hosts that stay inside the app. Everything else opens in Safari or its own app.
-let inAppHosts: Set<String> = [site.host()!, home.host()!]
+/// Hosts that stay inside the app (old and new site address). Everything else opens in Safari or its own app.
+let inAppHosts: Set<String> = TyDBSite.hosts.union([home.host()!])
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     /// The system relaunches us to deliver Save downloads that finished while suspended.
@@ -135,8 +135,9 @@ struct WebScreen: View {
         .sheet(isPresented: $showShareQueue) {
             MenuSheet(webView: model.webView)
         }
-        // Universal links (https://memes.marcomiralles.com/...) arrive as a browsing-web activity and, in SwiftUI,
+        // Universal links (https://memes.marcomiralles.com/... or tyepicdb.com/...) arrive as a browsing-web activity and, in SwiftUI,
         // also through onOpenURL; both load the exact URL, cold launch or already running.
+        .onAppear { SharerNamePrompt.start() }
         .onOpenURL { model.open($0) }
         // Shake to send a diagnostic report (log + screenshot + optional comment) to the tyDB server.
         .onReceive(NotificationCenter.default.publisher(for: .tydbShake)) { _ in Feedback.offer(webView: model.webView) }

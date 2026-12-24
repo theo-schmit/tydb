@@ -15,7 +15,7 @@ struct MemeWidgetEntryView: View {
     var body: some View {
         layout
             .containerBackground(for: .widget) { Ink(scheme).ground }
-            .widgetURL(entry.meme.flatMap { URL(string: $0.url) } ?? URL(string: "https://memes.marcomiralles.com/")!)
+            .widgetURL(entry.meme.flatMap { URL(string: $0.url) } ?? TyDBSite.origin)
     }
 
     @ViewBuilder private var layout: some View {
