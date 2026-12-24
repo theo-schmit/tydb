@@ -288,7 +288,8 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
 
         let version = store.saveLiveActivityImages(
             lockScreenJPEG: winner.lockJPEG,
-            islandJPEG: winner.islandJPEG
+            islandJPEG: winner.islandJPEG,
+            memeID: winner.meme.id
         )
 
         // Update learned aspect ratios in the batch and rotate the chosen meme to the back.
@@ -343,7 +344,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
                   let islandJPEG = try? Data(contentsOf: islandURL), !islandJPEG.isEmpty else {
                 continue
             }
-            let version = store.saveLiveActivityImages(lockScreenJPEG: lockJPEG, islandJPEG: islandJPEG)
+            let version = store.saveLiveActivityImages(lockScreenJPEG: lockJPEG, islandJPEG: islandJPEG, memeID: candidate.id)
             // Rotate chosen to back of batch so rapid taps never repeat.
             var remaining = batch.filter { $0.id != candidate.id && $0.id != currentId }
             if let currentId, let cur = batch.first(where: { $0.id == currentId }) {
