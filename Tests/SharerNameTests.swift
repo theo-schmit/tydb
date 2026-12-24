@@ -27,7 +27,7 @@ final class SharerNameTests: XCTestCase {
     }
 
     private func webhookBodies() -> [String] {
-        MockURLProtocol.store.requests.filter { $0.request.url?.absoluteString == mockWebhookURL }
+        MockURLProtocol.store.requests.filter { $0.request.url?.host == "127.0.0.1" && $0.request.url?.path == "/mock-webhook" }
             .map { String(decoding: $0.body ?? Data(), as: UTF8.self) }
     }
 
