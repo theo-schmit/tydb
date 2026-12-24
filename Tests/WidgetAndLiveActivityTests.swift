@@ -70,6 +70,40 @@ final class WidgetAndLiveActivityTests: XCTestCase {
 
     /// Fails if any saved Live Activity image (Lock Screen or Expanded Dynamic Island)
     /// exceeds the presentation limit in points OR pixels across tall, square, wide, and ultra-wide memes.
+    func testInlineThumbKeepsActivityStateUnderAppleFourKB() throws {
+        // Worst case: noisy photo (compresses badly) and a long title.
+        let size = CGSize(width: 1080, height: 1920)
+        let noisy = UIGraphicsImageRenderer(size: size, format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).image { ctx in
+            for y in stride(from: 0, to: 1920, by: 8) {
+                for x in stride(from: 0, to: 1080, by: 8) {
+                    UIColor(hue: .random(in: 0...1), saturation: 0.8, brightness: .random(in: 0.2...1), alpha: 1).setFill()
+                    ctx.fill(CGRect(x: x, y: y, width: 8, height: 8))
+                }
+            }
+        }
+        let lockJPEG = try XCTUnwrap(WidgetSharedStore.downsampleForLiveActivity(
+            data: try XCTUnwrap(noisy.jpegData(compressionQuality: 0.9)), surface: .lockScreen)?.jpeg)
+        for title in ["Cat", String(repeating: "Creative Chinese Short Video with a very long title ", count: 6)] {
+            let state = MemeActivityAttributes.ContentState(
+                memeId: "12345", title: title, mediaType: "video",
+                url: "https://memes.marcomiralles.com/v/12345", imageVersion: 42
+            ).withInlineThumb(from: lockJPEG)
+            let encoded = try JSONEncoder().encode(state)
+            let attrs = try JSONEncoder().encode(MemeActivityAttributes())
+            XCTAssertLessThanOrEqual(encoded.count + attrs.count, 4096, "state+attributes over Apple's 4 KB")
+            XCTAssertLessThanOrEqual(encoded.count, MemeActivityAttributes.ContentState.inlineStateBudget)
+            let thumb = try XCTUnwrap(state.thumb, "no inline thumbnail for title length \(title.count)")
+            let image = try XCTUnwrap(UIImage(data: thumb))
+            XCTAssertGreaterThanOrEqual(image.size.height, 72)
+            let decoded = try JSONDecoder().decode(MemeActivityAttributes.ContentState.self, from: encoded)
+            XCTAssertEqual(decoded.thumb, thumb)
+            print("inline thumb: title \(title.count) chars -> state \(encoded.count)B, thumb \(thumb.count)B \(Int(image.size.width))x\(Int(image.size.height))")
+        }
+        // States encoded by older builds (no thumb key) still decode.
+        let old = #"{"memeId":"1","title":"t","mediaType":"image","url":"u","imageVersion":1}"#
+        XCTAssertNil(try JSONDecoder().decode(MemeActivityAttributes.ContentState.self, from: Data(old.utf8)).thumb)
+    }
+
     func testLiveActivitySavedImagesStayStrictlyWithinPresentationLimits() throws {
         let store = WidgetSharedStore(service: "com.theoschmit.estudio.tydb.test.\(UUID().uuidString)")
         defer { store.clearLiveActivityData() }
@@ -337,6 +371,19 @@ final class WidgetAndLiveActivityTests: XCTestCase {
             url: "https://memes.marcomiralles.com/v/99999",
             imageVersion: 1
         )
+        let thumbState = fallbackState.withInlineThumb(from: WidgetSharedStore.downsampleForLiveActivity(
+            data: makeSyntheticMemeImage(pixelWidth: 1080, pixelHeight: 1920, label: "INLINE", accent: .systemTeal).jpegData(compressionQuality: 0.9)!,
+            surface: .lockScreen)?.jpeg)
+        let inline = liveActivityMedia(for: .lockScreen, state: thumbState)
+        XCTAssertNotNil(inline.image)
+        XCTAssertTrue(inline.reason.hasPrefix("src="), inline.reason)
+        let inlineOnly = try XCTUnwrap(UIImage(data: try XCTUnwrap(thumbState.thumb)))
+        try savePNG(MemeLockScreenView(state: thumbState, image: inlineOnly, reason: "src=state")
+            .frame(width: 370, height: 160)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(12)
+            .background(Color(white: 0.14)), to: outDir.appendingPathComponent("la-lockscreen-inline-thumb.png"))
+
         let fallbackLock = MemeLockScreenView(state: fallbackState, image: nil, reason: "miss os=-25300 b113039")
             .frame(width: 370, height: 160)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
