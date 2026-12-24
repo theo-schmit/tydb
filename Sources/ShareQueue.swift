@@ -84,6 +84,8 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
         case uploaded
         case linkOnly
         case failed
+        /// The post may or may not have reached Discord; never resent automatically.
+        case unconfirmed
 
         public var label: String {
             switch self {
@@ -95,6 +97,7 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
             case .uploaded: return "Uploaded"
             case .linkOnly: return "Link only"
             case .failed: return "Failed"
+            case .unconfirmed: return "Not confirmed"
             }
         }
 
@@ -138,6 +141,33 @@ public struct ShareItem: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
+/// What this phone has posted for one share key. Kept apart from the queue, so it outlives Clear Completed.
+public struct PostRecord: Codable, Sendable, Equatable {
+    public enum State: String, Codable, Sendable {
+        case posting
+        case posted
+        case unknown
+    }
+
+    public var state: State
+    public var isLink: Bool
+    public var messageID: String?
+    /// The share's own earlier plain-link message; deleted once the media replacing it is confirmed.
+    public var linkMessageID: String?
+    /// Sent by a background URLSession, whose result arrives later through its delegate.
+    public var background: Bool?
+    public var date: Date
+
+    public init(state: State, isLink: Bool, messageID: String? = nil, linkMessageID: String? = nil, background: Bool? = nil, date: Date = Date()) {
+        self.state = state
+        self.isLink = isLink
+        self.messageID = messageID
+        self.linkMessageID = linkMessageID
+        self.background = background
+        self.date = date
+    }
+}
+
 /// Pluggable destination for ingesting media or links into tyDB.
 public protocol IngestDestination: Sendable {
     func ingest(item: ShareItem, localFileURL: URL?) async throws
@@ -149,6 +179,10 @@ public enum IngestError: LocalizedError, Sendable {
     case missingLocalFile
     case fileTooLarge(Int)
     case httpError(Int, String)
+    /// The request may have reached Discord (timeout, cancelled, connection lost after sending).
+    case unconfirmed(String)
+    /// This share already has a post (or one in flight); nothing was sent.
+    case alreadyPosted
 
     public var errorDescription: String? {
         switch self {
@@ -157,6 +191,8 @@ public enum IngestError: LocalizedError, Sendable {
         case .missingLocalFile: return "Local media file missing from shared container"
         case .fileTooLarge(let bytes): return "File is \(bytes / (1024 * 1024)) MB (exceeds upload limit)"
         case .httpError(let code, let body): return "HTTP \(code): \(body.prefix(120))"
+        case .unconfirmed(let msg): return msg
+        case .alreadyPosted: return "Already shared"
         }
     }
 }
@@ -166,6 +202,8 @@ public struct DiscordWebhookDestination: IngestDestination {
     public let webhookURL: URL
     public var maxBytes: Int = 25 * 1024 * 1024
     public var session: URLSession = .shared
+    /// Runs just before a post leaves; throwing stops the post.
+    public var willSend: (@Sendable () async throws -> Void)?
 
     public init(webhookURL: URL, maxBytes: Int = 25 * 1024 * 1024, session: URLSession = .shared) {
         self.webhookURL = webhookURL
@@ -179,6 +217,18 @@ public struct DiscordWebhookDestination: IngestDestination {
     }
 
     public func ingest(item: ShareItem, localFileURL: URL?) async throws {
+        _ = try await upload(item: item, localFileURL: localFileURL)
+    }
+
+    /// `?wait=true` makes Discord answer with the created message, whose id is returned.
+    public var postURL: URL {
+        var c = URLComponents(url: webhookURL, resolvingAgainstBaseURL: false)!
+        c.queryItems = (c.queryItems ?? []).filter { $0.name != "wait" } + [URLQueryItem(name: "wait", value: "true")]
+        return c.url!
+    }
+
+    /// Uploads the file and returns the posted message's id.
+    public func upload(item: ShareItem, localFileURL: URL?) async throws -> String? {
         guard let localFileURL, FileManager.default.fileExists(atPath: localFileURL.path) else {
             throw IngestError.missingLocalFile
         }
@@ -188,7 +238,7 @@ public struct DiscordWebhookDestination: IngestDestination {
             throw IngestError.fileTooLarge(fileSize)
         }
         let boundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: webhookURL, timeoutInterval: 45)
+        var request = URLRequest(url: postURL, timeoutInterval: 45)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
@@ -205,27 +255,70 @@ public struct DiscordWebhookDestination: IngestDestination {
             mimeType: item.mimeType ?? ShareQueue.mimeType(for: localFileURL.pathExtension),
             fileURL: localFileURL
         )
-        let (respData, resp) = try await session.upload(for: request, fromFile: multipartURL)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let text = String(data: respData, encoding: .utf8) ?? ""
-            throw IngestError.httpError(http.statusCode, text)
-        }
+        return try await send(request, fromFile: multipartURL)
     }
 
     /// Fallback: posts the plain link as a regular webhook message without an attachment.
-    public func postLink(item: ShareItem) async throws {
-        var request = URLRequest(url: webhookURL, timeoutInterval: 20)
+    @discardableResult
+    public func postLink(item: ShareItem) async throws -> String? {
+        var request = URLRequest(url: postURL, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "content": Self.messageContent(for: item),
             "allowed_mentions": ["parse": [String]()]   // a typed name must never ping anyone
         ])
-        let (respData, resp) = try await session.data(for: request)
+        return try await send(request, fromFile: nil)
+    }
+
+    private func send(_ request: URLRequest, fromFile: URL?) async throws -> String? {
+        try await willSend?()
+        let respData: Data, resp: URLResponse
+        do {
+            if let fromFile {
+                (respData, resp) = try await session.upload(for: request, fromFile: fromFile)
+            } else {
+                (respData, resp) = try await session.data(for: request)
+            }
+        } catch {
+            throw Self.definitelyNotSent(error) ? error : IngestError.unconfirmed(error.localizedDescription)
+        }
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let text = String(data: respData, encoding: .utf8) ?? ""
             throw IngestError.httpError(http.statusCode, text)
         }
+        return Self.messageID(in: respData)
+    }
+
+    /// Deletes one of this phone's own webhook messages (a share's superseded link post).
+    public func deleteMessage(_ id: String) async throws {
+        guard !id.isEmpty, id.allSatisfy(\.isASCII), id.allSatisfy(\.isNumber) else { return }
+        var c = URLComponents(url: webhookURL, resolvingAgainstBaseURL: false)!
+        c.path += "/messages/\(id)"
+        c.queryItems = c.queryItems?.filter { $0.name != "wait" }
+        if c.queryItems?.isEmpty == true { c.queryItems = nil }
+        var request = URLRequest(url: c.url!, timeoutInterval: 20)
+        request.httpMethod = "DELETE"
+        let (respData, resp) = try await session.data(for: request)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode), http.statusCode != 404 {
+            throw IngestError.httpError(http.statusCode, String(data: respData, encoding: .utf8) ?? "")
+        }
+    }
+
+    public static func messageID(in data: Data) -> String? {
+        (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["id"] as? String
+    }
+
+    /// Errors raised before the request could reach Discord; anything else after sending began is unconfirmed.
+    public static func definitelyNotSent(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        guard let e = error as? URLError else { return false }
+        let notSent: Set<URLError.Code> = [
+            .cannotConnectToHost, .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .badURL,
+            .unsupportedURL, .appTransportSecurityRequiresSecureConnection, .internationalRoamingOff,
+            .dataNotAllowed, .callIsActive, .fileDoesNotExist, .noPermissionsToReadFile
+        ]
+        return notSent.contains(e.code)
     }
 
     public static func writeMultipartBody(
@@ -328,6 +421,11 @@ public struct ResolverEndpointDestination: IngestDestination {
     }
 
     public func ingest(item: ShareItem, localFileURL: URL?) async throws {
+        _ = try await upload(item: item)
+    }
+
+    /// Resolves and uploads the media; returns the posted message's id.
+    public func upload(item: ShareItem) async throws -> String? {
         guard let sourceURL = item.sourceURL else {
             throw IngestError.missingNeedsResolver("Missing URL to resolve")
         }
@@ -346,7 +444,7 @@ public struct ResolverEndpointDestination: IngestDestination {
             throw IngestError.missingNeedsResolver("Resolver returned no media URL")
         }
 
-        guard let webhookDestination else { return }
+        guard let webhookDestination else { return nil }
 
         if let reportedSize = (json["filesize"] as? NSNumber)?.intValue, reportedSize > webhookDestination.maxBytes {
             throw IngestError.fileTooLarge(reportedSize)
@@ -396,7 +494,7 @@ public struct ResolverEndpointDestination: IngestDestination {
 
         var uploadItem = item
         uploadItem.mimeType = fileResp.mimeType ?? ShareQueue.mimeType(for: ext)
-        try await webhookDestination.ingest(item: uploadItem, localFileURL: tempURL)
+        return try await webhookDestination.upload(item: uploadItem, localFileURL: tempURL)
     }
 }
 
@@ -417,9 +515,19 @@ public final class ShareQueue {
 
     private var queueFileURL: URL { containerURL.appendingPathComponent("queue.json") }
     private var configFileURL: URL { containerURL.appendingPathComponent("config.json") }
+    private var postedFileURL: URL { containerURL.appendingPathComponent("posted.json") }
     public var mediaDirectoryURL: URL { containerURL.appendingPathComponent("media", isDirectory: true) }
 
     @ObservationIgnored private var isProcessing = false
+    /// Keys this process claimed for a post still in flight.
+    @ObservationIgnored private var claimedKeys: Set<String> = []
+    /// Background upload sessions (injectable for unit tests).
+    @ObservationIgnored public var backgroundConfiguration: (String) -> URLSessionConfiguration = {
+        URLSessionConfiguration.background(withIdentifier: $0)
+    }
+    public nonisolated static let backgroundSessionPrefix = "com.theoschmit.estudio.tydb.bg."
+    /// A background upload not heard from within this long is treated as unknown.
+    public nonisolated static let backgroundUploadLimit: TimeInterval = 3600
 
     public init(containerURL: URL? = nil) {
         if let containerURL {
@@ -434,6 +542,7 @@ public final class ShareQueue {
         }
         try? FileManager.default.createDirectory(at: self.mediaDirectoryURL, withIntermediateDirectories: true)
         reload()
+        settleInterruptedPosts()
     }
 
     public func reload() {
@@ -586,18 +695,31 @@ public final class ShareQueue {
     @discardableResult
     public func enqueueURL(_ url: URL) -> ShareItem {
         reload()
-        // A link-only item is reused: sharing the same URL again must not post its link a second time.
-        if let existing = items.first(where: { $0.sourceURL == url.absoluteString && ($0.status != .failed || $0.linkPosted == true) }) {
-            return existing
+        let key = Self.shareKey(url.absoluteString)
+        let record = postRecords()[key]
+        // One item per share key: the same post shared again (other share parameters, or as both link and text) reuses it.
+        if let existing = items.first(where: { Self.shareKey(for: $0) == key }) {
+            if let record, record.state == .posted {
+                updateItem(existing.id, status: record.isLink ? .linkOnly : .uploaded, detail: Self.alreadySharedDetail)
+            } else if existing.status == .failed {
+                updateItem(existing.id, status: .queued, detail: "Queued link")
+            }
+            return items.first { $0.id == existing.id } ?? existing
         }
         let isDirect = Self.looksLikeDirectMediaURL(url)
         let ownSite = Self.isTyDBLink(url.absoluteString)
+        var status: ShareItem.Status = ownSite ? .uploaded : .queued
+        var detail = ownSite ? Self.ownSiteDetail : isDirect ? "Queued direct media download" : "Queued link"
+        if !ownSite, let record {   // posted from this phone before, e.g. ahead of Clear Completed
+            status = record.state == .posted ? (record.isLink ? .linkOnly : .uploaded) : .unconfirmed
+            detail = record.state == .posted ? Self.alreadySharedDetail : Self.unconfirmedDetail
+        }
         let item = ShareItem(
             kind: isDirect ? .directMediaURL : .socialLink,
             title: url.host.map { "\($0)\(url.path)" } ?? url.absoluteString,
             sourceURL: url.absoluteString,
-            status: ownSite ? .uploaded : .queued,
-            statusDetail: ownSite ? Self.ownSiteDetail : isDirect ? "Queued direct media download" : "Queued link"
+            status: status,
+            statusDetail: detail
         )
         items.insert(item, at: 0)
         saveQueue()
@@ -640,15 +762,28 @@ public final class ShareQueue {
         for item in items where Self.isTyDBLink(item.sourceURL) && item.status != .uploaded {
             updateItem(item.id, status: .uploaded, detail: Self.ownSiteDetail)
         }
+        for key in postRecords().keys {
+            await deleteSupersededLink(key)
+        }
         for item in items where item.status != .uploaded
             && (retryLinkOnly || item.status != .linkOnly)
             && item.status != .uploading
-            && item.status != .downloading {
-            await processItem(id: item.id)
+            && item.status != .downloading
+            && item.status != .unconfirmed {
+            await processItem(id: item.id, retryLinkOnly: retryLinkOnly)
         }
     }
 
-    public func processItem(id: UUID) async {
+    /// The person checked Discord and the post isn't there: send it once more.
+    public func sendAgain(id: UUID) async {
+        reload()
+        guard let item = items.first(where: { $0.id == id }), item.status == .unconfirmed else { return }
+        releaseClaim(Self.shareKey(for: item))
+        updateItem(id, status: item.linkPosted == true ? .linkOnly : .queued, detail: "Sending again…")
+        await processItem(id: id, retryLinkOnly: true)
+    }
+
+    public func processItem(id: UUID, retryLinkOnly: Bool = false) async {
         reload()
         guard var item = items.first(where: { $0.id == id }) else { return }
         if Self.isTyDBLink(item.sourceURL) {
@@ -656,8 +791,13 @@ public final class ShareQueue {
             return
         }
         // Uploaded, or owned by an upload in flight (possibly the background session): never send it again.
-        guard item.status != .uploaded, item.status != .uploading else { return }
+        guard item.status != .uploaded, item.status != .uploading, item.status != .unconfirmed else { return }
         if item.status == .linkOnly, item.linkPosted != true { markLinkPosted(id) }   // queued before the flag existed
+        if item.status == .linkOnly {
+            // Media can only replace the link by deleting the link's message, which needs its saved id.
+            guard retryLinkOnly, let record = postRecord(for: item), record.state == .posted, record.isLink,
+                  record.messageID != nil else { return }
+        }
 
         // Step 1: If this item has no local file yet, inspect/download if it's a direct media URL.
         if item.localFileName == nil, let source = item.sourceURL, let url = URL(string: source) {
@@ -668,8 +808,9 @@ public final class ShareQueue {
                     let (fileName, mime) = try await downloadMedia(from: url, itemID: id)
                     updateItem(id, status: .queued, detail: "Downloaded to shared queue", localFileName: fileName, mimeType: mime, kind: .directMediaURL)
                 } catch {
-                    if customDestination == nil, let webhookURL = config.validWebhookURL {
-                        await postLinkOnce(DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession), id: id, detail: "Posted link (no media imported)")
+                    if Task.isCancelled { return park(id) }
+                    if customDestination == nil, config.validWebhookURL != nil {
+                        await postLinkOnce(id: id, detail: "Posted link (no media imported)")
                         return
                     }
                     updateItem(id, status: .failed, detail: "Download failed: \(error.localizedDescription)")
@@ -706,7 +847,7 @@ public final class ShareQueue {
             return
         }
 
-        guard let webhookURL = config.validWebhookURL else {
+        guard config.validWebhookURL != nil else {
             updateItem(
                 id,
                 status: .waitingForDestination,
@@ -714,18 +855,21 @@ public final class ShareQueue {
             )
             return
         }
-        let webhookDest = DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession)
 
         if item.localFileName != nil {
             updateItem(id, status: .uploading, detail: "Uploading to Discord webhook…")
-            do {
-                try await webhookDest.ingest(item: item, localFileURL: localFileURL)
-                updateItem(id, status: .uploaded, detail: "Uploaded to tyDB Discord channel")
-            } catch IngestError.fileTooLarge where item.sourceURL != nil {
-                await postLinkOnce(webhookDest, id: id, detail: "Posted link — file exceeded upload limit (no media imported)")
-            } catch {
-                if Task.isCancelled { return }   // share sheet closed: its background upload owns the item now
-                updateItem(id, status: .failed, detail: error.localizedDescription)
+            switch await post(id, link: false, { [item] in try await $0.upload(item: item, localFileURL: localFileURL) }) {
+            case .posted: updateItem(id, status: .uploaded, detail: "Uploaded to tyDB Discord channel")
+            case .unconfirmed: markUnconfirmed(id)
+            case .blocked: showRecorded(id)
+            case .failed(let error):
+                if case .fileTooLarge? = error as? IngestError, item.sourceURL != nil {
+                    await postLinkOnce(id: id, detail: "Posted link — file exceeded upload limit (no media imported)")
+                } else if Task.isCancelled {
+                    park(id)   // share sheet closed: its background upload may own the item now
+                } else {
+                    updateItem(id, status: .failed, detail: error.localizedDescription)
+                }
             }
             return
         }
@@ -734,38 +878,192 @@ public final class ShareQueue {
         // Every link (YouTube included) goes to the one hosted resolver; it decides how to fetch the media.
         if let resolverURL = config.validResolverURL {
             updateItem(id, status: .downloading, detail: "Resolving media…")
-            let resolverDest = ResolverEndpointDestination(
-                endpointURL: resolverURL,
-                bearerToken: config.validResolverKey,
-                webhookDestination: webhookDest,
-                session: urlSession
-            )
-            do {
-                try await resolverDest.ingest(item: item, localFileURL: nil)
-                updateItem(id, status: .uploaded, detail: "Resolved & uploaded to tyDB")
-                return
-            } catch {
-                // Fall back to posting the plain link when resolving, downloading, or uploading the media fails.
+            let (key, session) = (config.validResolverKey, urlSession)
+            let outcome = await post(id, link: false, { [item] webhookDest in
+                try await ResolverEndpointDestination(
+                    endpointURL: resolverURL,
+                    bearerToken: key,
+                    webhookDestination: webhookDest,
+                    session: session
+                ).upload(item: item)
+            })
+            switch outcome {
+            case .posted: return updateItem(id, status: .uploaded, detail: "Resolved & uploaded to tyDB")
+            case .unconfirmed: return markUnconfirmed(id)   // Discord may have the media: no link on top of it
+            case .blocked: return showRecorded(id)
+            case .failed:
+                // Nothing was posted: fall back to the plain link when resolving, downloading, or uploading fails.
+                if Task.isCancelled { return park(id) }
             }
         }
 
-        await postLinkOnce(webhookDest, id: id, detail: "Posted link (no media imported)")
+        await postLinkOnce(id: id, detail: "Posted link (no media imported)")
     }
 
     /// Posts the plain link unless it was posted before; a retry that still can't import media just stays link-only.
-    private func postLinkOnce(_ webhookDest: DiscordWebhookDestination, id: UUID, detail: String) async {
+    private func postLinkOnce(id: UUID, detail: String) async {
         guard let item = items.first(where: { $0.id == id }) else { return }
         if item.linkPosted == true {
             updateItem(id, status: .linkOnly, detail: "Link already posted (no media imported)")
             return
         }
         updateItem(id, status: .uploading, detail: "Sharing link to tyDB…")
-        do {
-            try await webhookDest.postLink(item: item)
+        switch await post(id, link: true, { [item] in try await $0.postLink(item: item) }) {
+        case .posted:
             markLinkPosted(id)
             updateItem(id, status: .linkOnly, detail: detail)
+        case .unconfirmed: markUnconfirmed(id)
+        case .blocked: showRecorded(id)
+        case .failed(let error):
+            if Task.isCancelled { park(id) } else { updateItem(id, status: .failed, detail: error.localizedDescription) }
+        }
+    }
+
+    // MARK: - One message per share
+
+    public nonisolated static let alreadySharedDetail = "Already shared"
+    public nonisolated static let unconfirmedDetail = "May have reached Discord. Check the channel, then Send again if it's missing."
+
+    /// Every post this phone made in the last 30 days, by share key. The extension shares it through the Keychain.
+    public func postRecords() -> [String: PostRecord] {
+        let data = (useSharedKeychain ? Self.keychainRead(account: "posted") : nil) ?? (try? Data(contentsOf: postedFileURL))
+        let all = data.flatMap { try? JSONDecoder().decode([String: PostRecord].self, from: $0) } ?? [:]
+        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
+        return all.filter { $0.value.date > cutoff }
+    }
+
+    public func postRecord(for item: ShareItem) -> PostRecord? {
+        postRecords()[Self.shareKey(for: item)]
+    }
+
+    private func setRecord(_ key: String, _ record: PostRecord?) {
+        var all = postRecords()
+        all[key] = record
+        if let data = try? JSONEncoder().encode(all) {
+            try? data.write(to: postedFileURL, options: .atomic)
+            if useSharedKeychain { Self.keychainWrite(data, account: "posted") }
+        }
+    }
+
+    /// Claims a key just before its post leaves. Only media may follow a confirmed link post whose id was saved.
+    private func claim(_ key: String, link: Bool, background: Bool = false) throws {
+        try Task.checkCancellation()
+        var linkID: String?
+        if let before = postRecords()[key] {
+            guard before.state == .posted, before.isLink, !link, let id = before.messageID else { throw IngestError.alreadyPosted }
+            linkID = id
+        }
+        setRecord(key, PostRecord(state: .posting, isLink: link, linkMessageID: linkID, background: background ? true : nil))
+    }
+
+    private func claimForSend(_ key: String, link: Bool) throws {
+        try claim(key, link: link)
+        claimedKeys.insert(key)
+    }
+
+    /// Undoes a claim whose post definitely didn't go out, or that the person chose to send again.
+    private func releaseClaim(_ key: String) {
+        guard let record = postRecords()[key], record.state != .posted else { return }
+        setRecord(key, record.linkMessageID.map { PostRecord(state: .posted, isLink: true, messageID: $0, date: record.date) })
+    }
+
+    private func confirm(_ key: String, messageID: String?) async {
+        guard var record = postRecords()[key] else { return }
+        record.state = .posted
+        record.messageID = messageID
+        record.background = nil
+        record.date = Date()
+        setRecord(key, record)
+        await deleteSupersededLink(key)
+    }
+
+    /// Once a share's media is confirmed, its own earlier link message goes. A failed delete is tried again later.
+    private func deleteSupersededLink(_ key: String) async {
+        guard let record = postRecords()[key], record.state == .posted, !record.isLink,
+              let linkID = record.linkMessageID, let webhookURL = config.validWebhookURL else { return }
+        do {
+            try await DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession).deleteMessage(linkID)
         } catch {
-            updateItem(id, status: .failed, detail: error.localizedDescription)
+            return
+        }
+        if var now = postRecords()[key], now.linkMessageID == linkID {
+            now.linkMessageID = nil
+            setRecord(key, now)
+        }
+    }
+
+    private enum PostOutcome {
+        case posted
+        case unconfirmed
+        case blocked
+        case failed(Error)
+    }
+
+    /// Every webhook post goes through here: claimed right before it leaves, then recorded with its message id.
+    private func post(_ id: UUID, link: Bool, _ send: (DiscordWebhookDestination) async throws -> String?) async -> PostOutcome {
+        guard let item = items.first(where: { $0.id == id }), let webhookURL = config.validWebhookURL else {
+            return .failed(IngestError.missingDestination("No ingest destination"))
+        }
+        let key = Self.shareKey(for: item)
+        var dest = DiscordWebhookDestination(webhookURL: webhookURL, session: urlSession)
+        dest.willSend = { [weak self] in try await self?.claimForSend(key, link: link) }
+        do {
+            let messageID = try await send(dest)
+            claimedKeys.remove(key)
+            await confirm(key, messageID: messageID)
+            return .posted
+        } catch IngestError.unconfirmed(_) {
+            claimedKeys.remove(key)
+            if var record = postRecords()[key] {
+                record.state = .unknown
+                setRecord(key, record)
+            }
+            return .unconfirmed
+        } catch IngestError.alreadyPosted {
+            return .blocked
+        } catch {
+            if claimedKeys.remove(key) != nil { releaseClaim(key) }
+            return .failed(error)
+        }
+    }
+
+    private func markUnconfirmed(_ id: UUID) {
+        updateItem(id, status: .unconfirmed, detail: Self.unconfirmedDetail)
+    }
+
+    /// A post was refused because this share already has one: show what that one is.
+    private func showRecorded(_ id: UUID) {
+        guard let item = items.first(where: { $0.id == id }) else { return }
+        switch postRecord(for: item) {
+        case let record? where record.state == .posted:
+            updateItem(id, status: record.isLink ? .linkOnly : .uploaded, detail: Self.alreadySharedDetail)
+        case let record? where record.state == .unknown: markUnconfirmed(id)
+        case .some: updateItem(id, status: .uploading, detail: "Already sending…")
+        case nil: updateItem(id, status: .queued, detail: "Queued")
+        }
+    }
+
+    /// The share sheet closed before this item's post left: hand it back unless a background upload took it.
+    private func park(_ id: UUID) {
+        guard let item = items.first(where: { $0.id == id }), postRecord(for: item)?.state != .posting else { return }
+        updateItem(id, status: item.linkPosted == true ? .linkOnly : .queued, detail: "Queued")
+    }
+
+    /// A post left "posting" by a process that died is unknown now; background ones get their session's time limit.
+    private func settleInterruptedPosts() {
+        let stale = Date().addingTimeInterval(-Self.backgroundUploadLimit)
+        for (key, var record) in postRecords() where record.state == .posting && (record.background != true || record.date < stale) {
+            record.state = .unknown
+            setRecord(key, record)
+        }
+        let records = postRecords()
+        for item in items where item.status == .uploading || item.status == .downloading {
+            guard let record = records[Self.shareKey(for: item)] else { continue }
+            if record.state == .unknown {
+                markUnconfirmed(item.id)
+            } else if record.state == .posted {
+                updateItem(item.id, status: record.isLink ? .linkOnly : .uploaded, detail: Self.alreadySharedDetail)
+            }
         }
     }
 
@@ -780,7 +1078,7 @@ public final class ShareQueue {
     public func scheduleBackgroundWebhookUploadIfPossible(for id: UUID) {
         reload()
         guard let item = items.first(where: { $0.id == id }),
-              item.status != .uploaded,
+              item.status != .uploaded, item.status != .unconfirmed,
               let fileName = item.localFileName,
               let webhookURL = config.validWebhookURL else { return }
         let localURL = mediaDirectoryURL.appendingPathComponent(fileName)
@@ -802,21 +1100,60 @@ public final class ShareQueue {
         } catch {
             return
         }
+        // Claimed first: an upload the foreground already started (Discord may have it) is never sent a second time.
+        let key = Self.shareKey(for: item)
+        guard (try? claim(key, link: false, background: true)) != nil else {
+            try? FileManager.default.removeItem(at: bodyFileURL)
+            return
+        }
 
-        var request = URLRequest(url: webhookURL)
+        var request = URLRequest(url: DiscordWebhookDestination(webhookURL: webhookURL).postURL)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        let bgConfig = URLSessionConfiguration.background(withIdentifier: "com.theoschmit.estudio.tydb.bg.\(id.uuidString)")
+        let session = backgroundSession(identifier: Self.backgroundSessionPrefix + id.uuidString)
+        let task = session.uploadTask(with: request, fromFile: bodyFileURL)
+        task.taskDescription = "\(id.uuidString) \(key)"
+        task.resume()
+        // The background session posts the file; mark it so the app's normal processing never uploads it again.
+        updateItem(id, status: .uploading, detail: "Uploading in background…")
+    }
+
+    private func backgroundSession(identifier: String, completion: (() -> Void)? = nil) -> URLSession {
+        let bgConfig = backgroundConfiguration(identifier)
         if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: ShareConstant.appGroupID) != nil {
             bgConfig.sharedContainerIdentifier = ShareConstant.appGroupID
         }
         bgConfig.isDiscretionary = false
-        let session = URLSession(configuration: bgConfig)
-        let task = session.uploadTask(with: request, fromFile: bodyFileURL)
-        task.resume()
-        // The background session posts the file; mark it so the app's normal processing never uploads it again.
-        updateItem(id, status: .uploading, detail: "Uploading in background…")
+        bgConfig.timeoutIntervalForResource = Self.backgroundUploadLimit
+        return URLSession(configuration: bgConfig, delegate: ShareUploadDelegate(queue: self, completion: completion), delegateQueue: nil)
+    }
+
+    /// The system relaunched the app for a share's background upload: hear its result.
+    public func reconnectBackgroundUpload(identifier: String, completion: @escaping () -> Void) {
+        _ = backgroundSession(identifier: identifier, completion: completion)
+    }
+
+    /// A background upload's result, recorded like a foreground post so the app never sends it again.
+    func backgroundUploadFinished(_ description: String?, status: Int?, body: Data, error: Error?) async {
+        guard let parts = description?.split(separator: " ", maxSplits: 1), parts.count == 2,
+              let id = UUID(uuidString: String(parts[0])) else { return }
+        let key = String(parts[1])
+        reload()
+        try? FileManager.default.removeItem(at: mediaDirectoryURL.appendingPathComponent("bg-\(id.uuidString).multipart"))
+        if error == nil, let status, (200...299).contains(status) {
+            updateItem(id, status: .uploaded, detail: "Uploaded to tyDB Discord channel")
+            await confirm(key, messageID: DiscordWebhookDestination.messageID(in: body))
+        } else if let error, !DiscordWebhookDestination.definitelyNotSent(error) {
+            if var record = postRecords()[key], record.state == .posting {
+                record.state = .unknown
+                setRecord(key, record)
+            }
+            markUnconfirmed(id)
+        } else {
+            releaseClaim(key)
+            updateItem(id, status: .failed, detail: error?.localizedDescription ?? "HTTP \(status ?? 0)")
+        }
     }
 
     private func downloadMedia(from url: URL, itemID: UUID) async throws -> (String, String) {
@@ -872,6 +1209,52 @@ public final class ShareQueue {
         return host == "memes.marcomiralles.com" || host.hasSuffix(".memes.marcomiralles.com")
     }
 
+    public nonisolated static func shareKey(for item: ShareItem) -> String {
+        item.sourceURL.map(shareKey) ?? "item:\(item.id.uuidString)"
+    }
+
+    /// One key per post: a tweet, reel, YouTube video or TikTok however it was shared; any other page is its URL
+    /// minus parameters that only say who shared it and how.
+    public nonisolated static func shareKey(_ raw: String) -> String {
+        guard var c = URLComponents(string: raw), let rawHost = c.host?.lowercased() else { return raw }
+        var host = rawHost
+        for prefix in ["www.", "m.", "mobile."] where host.hasPrefix(prefix) { host.removeFirst(prefix.count) }
+        let parts = c.path.split(separator: "/").map(String.init)
+        func after(_ marker: String) -> String? {
+            parts.firstIndex(of: marker).flatMap { $0 + 1 < parts.count ? parts[$0 + 1] : nil }
+        }
+        let onX = ["x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com"].contains(host)
+        if onX, let id = after("status"), !id.isEmpty, id.allSatisfy(\.isNumber) { return "x:\(id)" }
+        if host == "instagram.com", let code = after("p") ?? after("reel") ?? after("reels") ?? after("tv") {
+            return "instagram:\(code)"
+        }
+        if host == "youtube.com" {
+            if c.path == "/watch", let v = c.queryItems?.first(where: { $0.name == "v" })?.value, !v.isEmpty { return "youtube:\(v)" }
+            if let id = after("shorts") ?? after("embed") ?? after("live") { return "youtube:\(id)" }
+        }
+        if host == "youtu.be", let id = parts.first { return "youtube:\(id)" }
+        if host == "tiktok.com", let id = after("video") ?? after("photo"), !id.isEmpty, id.allSatisfy(\.isNumber) {
+            return "tiktok:\(id)"
+        }
+        c.scheme = c.scheme?.lowercased()
+        c.host = rawHost
+        c.queryItems = c.queryItems?.filter { !isTrackingParameter($0.name, onX: onX) }
+        if c.queryItems?.isEmpty == true { c.queryItems = nil }
+        return c.string ?? raw
+    }
+
+    private nonisolated static let trackingParameters: Set<String> = [
+        "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "mc_cid", "mc_eid", "igsh", "igshid",
+        "si", "ref", "ref_src", "ref_url", "share_id", "rdt", "_branch_match_id", "_branch_referrer"
+    ]
+
+    nonisolated static func isTrackingParameter(_ name: String, onX: Bool) -> Bool {
+        let n = name.lowercased()
+        if n.hasPrefix("utm_") || trackingParameters.contains(n) { return true }
+        // X share links add `s`, `t` and a short random parameter (seen: ?LW=, ?Ob=).
+        return onX && (n == "s" || n == "t" || name.count == 2)
+    }
+
     public nonisolated static let directMediaExtensions: Set<String> = [
         "mp4", "mov", "m4v", "webm", "gif", "jpg", "jpeg", "png", "webp", "heic", "mp3", "m4a", "wav"
     ]
@@ -917,5 +1300,36 @@ public final class ShareQueue {
         case "wav": return "audio/wav"
         default: return "application/octet-stream"
         }
+    }
+}
+
+/// Background upload callbacks arrive off the main actor; the body (`?wait=true`) carries the message id.
+final class ShareUploadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private weak var queue: ShareQueue?
+    private let completion: (() -> Void)?
+    private let lock = NSLock()
+    private var bodies: [Int: Data] = [:]
+
+    init(queue: ShareQueue, completion: (() -> Void)?) {
+        self.queue = queue
+        self.completion = completion
+    }
+
+    func urlSession(_ s: URLSession, dataTask t: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        bodies[t.taskIdentifier, default: Data()].append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ s: URLSession, task t: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let body = bodies.removeValue(forKey: t.taskIdentifier) ?? Data()
+        lock.unlock()
+        let (d, status) = (t.taskDescription, (t.response as? HTTPURLResponse)?.statusCode)
+        Task { @MainActor [queue] in await queue?.backgroundUploadFinished(d, status: status, body: body, error: error) }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession _: URLSession) {
+        DispatchQueue.main.async { self.completion?() }
     }
 }

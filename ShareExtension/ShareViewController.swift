@@ -49,7 +49,7 @@ final class ShareExtensionModel {
         isWorking = true
         let providers = items.flatMap { $0.attachments ?? [] }
         for provider in providers {
-            if let item = await extractAndEnqueue(from: provider) {
+            if let item = await extractAndEnqueue(from: provider), !enqueuedIDs.contains(item.id) {   // link + text of one URL
                 enqueuedIDs.append(item.id)
             }
         }
@@ -218,6 +218,7 @@ struct ShareExtensionSheet: View {
         case .uploading, .downloading, .queued: return .blue
         case .waitingForDestination, .needsResolver, .linkOnly: return .orange
         case .failed: return .red
+        case .unconfirmed: return .yellow
         }
     }
 }
