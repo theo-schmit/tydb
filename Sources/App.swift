@@ -20,6 +20,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     /// The system relaunches us to deliver Save downloads that finished while suspended.
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
+        if identifier.hasPrefix(ShareQueue.backgroundSessionPrefix) {   // a share's upload the extension handed off
+            ShareQueue.shared.reconnectBackgroundUpload(identifier: identifier, completion: completionHandler)
+            return
+        }
         SaveManager.backgroundCompletion = completionHandler
         SaveManager.shared.reconnect()
     }
@@ -133,6 +137,7 @@ struct WebScreen: View {
         }
         // Universal links (https://memes.marcomiralles.com/... or tyepicdb.com/...) arrive as a browsing-web activity and, in SwiftUI,
         // also through onOpenURL; both load the exact URL, cold launch or already running.
+        .onAppear { SharerNamePrompt.start() }
         .onOpenURL { model.open($0) }
         // Shake to send a diagnostic report (log + screenshot + optional comment) to the tyDB server.
         .onReceive(NotificationCenter.default.publisher(for: .tydbShake)) { _ in Feedback.offer(webView: model.webView) }
