@@ -56,12 +56,17 @@ func liveActivityMedia(
     for surface: LiveActivitySurface,
     state: MemeActivityAttributes.ContentState
 ) -> (image: UIImage?, reason: String) {
+    let group = WidgetSharedStore.loadGroupImage(for: surface)
+    if let image = group.image {
+        mediaLog.notice("\(surface.rawValue, privacy: .public) src=\(group.reason, privacy: .public)")
+        return (image, "src=\(group.reason) \(WidgetSharedStore.buildTag)")
+    }
     let kc = WidgetSharedStore.shared.loadLiveActivityImageAndReason(for: surface)
     let result: (image: UIImage?, reason: String)
     if let image = kc.image {
         result = (image, "src=keychain \(kc.reason)")
     } else if let thumb = state.thumb, let image = UIImage(data: thumb) {
-        result = (image, "src=state \(thumb.count)B \(Int(image.size.width))x\(Int(image.size.height)) kc \(kc.reason)")
+        result = (image, "src=state \(thumb.count)B \(Int(image.size.width))x\(Int(image.size.height)) \(group.reason) kc \(kc.reason)")
     } else {
         result = (nil, "src=none thumb=\(state.thumb?.count ?? 0)B kc \(kc.reason)")
     }

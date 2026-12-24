@@ -297,7 +297,8 @@ public final class WidgetSharedStore: @unchecked Sendable {
     /// and returns the incremented `imageVersion`.
     @discardableResult
     public func saveLiveActivityImages(lockScreenJPEG: Data, islandJPEG: Data) -> Int {
-        lock.withLock {
+        Self.saveGroupImages(lockScreenJPEG: lockScreenJPEG, islandJPEG: islandJPEG)
+        return lock.withLock {
             let lockStatus = keychainWrite(lockScreenJPEG, account: Account.liveActivityImage)
             let islandStatus = keychainWrite(islandJPEG, account: Account.liveActivityIslandImage)
             _ = keychainWrite(
@@ -344,6 +345,32 @@ public final class WidgetSharedStore: @unchecked Sendable {
         // so both surfaces stay strictly within bounds.
         let islandJPEG = Self.downsampleForLiveActivity(data: jpegData, surface: .expandedIsland)?.jpeg ?? jpegData
         return saveLiveActivityImages(lockScreenJPEG: jpegData, islandJPEG: islandJPEG)
+    }
+
+    // MARK: - App Group copy (needs the App Group on both App IDs; the Live Activity sandbox can read files there)
+
+    static let appGroupID = "group.com.theoschmit.estudio.tydb"
+
+    private static func groupImageURL(for surface: LiveActivitySurface) -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+            .appendingPathComponent("live-activity-\(surface.rawValue).jpg")
+    }
+
+    /// Writes both surface images to the App Group container (atomic, readable after first unlock).
+    public static func saveGroupImages(lockScreenJPEG: Data, islandJPEG: Data) {
+        for (surface, data) in [(LiveActivitySurface.lockScreen, lockScreenJPEG), (.expandedIsland, islandJPEG)] {
+            guard let url = groupImageURL(for: surface) else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    /// The App Group image for `surface` and a short reason ("group ok 690x468 61KB" / "group none").
+    public static func loadGroupImage(for surface: LiveActivitySurface) -> (image: UIImage?, reason: String) {
+        guard let url = groupImageURL(for: surface) else { return (nil, "group unavailable") }
+        guard let data = try? Data(contentsOf: url), let image = UIImage(data: data, scale: surface.scale) else {
+            return (nil, "group none")
+        }
+        return (image, "group ok \(image.cgImage?.width ?? 0)x\(image.cgImage?.height ?? 0) \(data.count / 1024)KB")
     }
 
     public func loadLiveActivityImageData(for surface: LiveActivitySurface = .lockScreen) -> Data? {
@@ -437,7 +464,14 @@ public final class WidgetSharedStore: @unchecked Sendable {
         }
     }
 
+    static func deleteGroupImages() {
+        for surface in [LiveActivitySurface.lockScreen, .expandedIsland] {
+            if let url = groupImageURL(for: surface) { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
     public func deleteLiveActivityImage() {
+        Self.deleteGroupImages()
         lock.withLock {
             keychainDelete(account: Account.liveActivityImage)
             keychainDelete(account: Account.liveActivityIslandImage)
@@ -445,6 +479,7 @@ public final class WidgetSharedStore: @unchecked Sendable {
     }
 
     public func clearLiveActivityData() {
+        Self.deleteGroupImages()
         lock.withLock {
             keychainDelete(account: Account.liveActivityImage)
             keychainDelete(account: Account.liveActivityIslandImage)
