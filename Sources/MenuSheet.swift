@@ -163,6 +163,14 @@ struct MenuSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if item.status == .unconfirmed {
+                Button("Send again") {
+                    Task { await queue.sendAgain(id: item.id) }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("sendAgain-\(item.title)")
+            }
         }
         .padding(.vertical, 2)
     }
@@ -335,6 +343,7 @@ struct MenuSheet: View {
         case .uploading, .downloading, .queued: return .blue
         case .waitingForDestination, .needsResolver, .linkOnly: return .orange
         case .failed: return .red
+        case .unconfirmed: return .yellow
         }
     }
 }
