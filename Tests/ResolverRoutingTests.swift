@@ -189,4 +189,104 @@ final class ResolverRoutingTests: XCTestCase {
             XCTAssertEqual(urls, [resolverURL, webhookURL], raw)
         }
     }
+
+    // MARK: - No duplicate link posts
+
+    private func webhookPosts() -> Int {
+        MockURLProtocol.store.requests.filter { $0.request.url?.absoluteString == mockWebhookURL }.count
+    }
+
+    @MainActor
+    func testOwnSiteLinkIsNeverResolvedOrPosted() async throws {
+        let (queue, tempDir) = makeQueue(config: config)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        // Own-site items left in a queue by an older build (no linkPosted key), in any status.
+        let legacy = #"[{"id":"7E57AAAA-0000-0000-0000-000000000001","createdAt":0,"kind":"socialLink","title":"t","sourceURL":"https://memes.marcomiralles.com/v/5707","status":"linkOnly"},{"id":"7E57AAAA-0000-0000-0000-000000000002","createdAt":0,"kind":"socialLink","title":"t","sourceURL":"https://memes.marcomiralles.com/v/1","status":"uploading"}]"#
+        try Data(legacy.utf8).write(to: tempDir.appendingPathComponent("queue.json"))
+        queue.reload()
+        XCTAssertEqual(queue.items.count, 2, "Old queue JSON must still decode")
+        MockURLProtocol.store.reset { request, _ in Self.ok(request.url!, 204) }
+
+        let item = queue.enqueueURL(URL(string: "https://memes.marcomiralles.com/v/7176")!)
+        XCTAssertEqual(item.statusDetail, "Already on tyDB")
+        await queue.processItem(id: item.id)
+        await queue.processPending(retryLinkOnly: true)
+        await queue.processPending(retryLinkOnly: true)
+        XCTAssertEqual(queue.enqueueURL(URL(string: "https://memes.marcomiralles.com/v/7176")!).id, item.id)
+
+        XCTAssertEqual(MockURLProtocol.store.requests.count, 0, "No resolver call and no webhook post for tyDB's own links")
+        XCTAssertTrue(queue.items.allSatisfy { $0.status == .uploaded && $0.statusDetail == "Already on tyDB" })
+        XCTAssertTrue(ShareQueue.isTyDBLink("https://www.memes.marcomiralles.com/x"))
+        XCTAssertFalse(ShareQueue.isTyDBLink("https://notmemes.marcomiralles.com/v/1"))
+    }
+
+    @MainActor
+    func testLinkOnlyRetriesNeverRepostTheLink() async throws {
+        let (queue, tempDir) = makeQueue(config: config)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let (resolverURL, mediaURL) = (resolverURL, mediaURL)
+        let resolves = ResolveSwitch()
+        MockURLProtocol.store.reset { request, _ in
+            let url = request.url!
+            switch url.absoluteString {
+            case resolverURL:
+                return resolves.on ? Self.ok(url, 200, "application/json", #"{"media_url":"\#(mediaURL)","ext":"mp4"}"#)
+                                   : Self.ok(url, 400, "application/json", #"{"error":"unsupported"}"#)
+            case mediaURL: return Self.ok(url, 200, "video/mp4", "fake-mp4-bytes")
+            default: return Self.ok(url, 204)
+            }
+        }
+        let raw = URL(string: "https://x.com/u/status/42")!
+        let item = queue.enqueueURL(raw)
+        await queue.processItem(id: item.id)
+        XCTAssertEqual(webhookPosts(), 1)
+        XCTAssertEqual(queue.items.first?.linkPosted, true)
+
+        await queue.processPending(retryLinkOnly: true)   // Retry All / Save & Retry Queue
+        await queue.processPending(retryLinkOnly: true)
+        let again = queue.enqueueURL(raw)                 // the same URL shared again
+        XCTAssertEqual(again.id, item.id)
+        await queue.processItem(id: again.id)
+        XCTAssertEqual(webhookPosts(), 1, "The plain link must never be posted a second time")
+        XCTAssertEqual(queue.items.count, 1)
+        XCTAssertEqual(queue.items.first?.status, .linkOnly)
+
+        resolves.on = true                                // once it resolves, the media may still be uploaded
+        await queue.processPending(retryLinkOnly: true)
+        XCTAssertEqual(webhookPosts(), 2)
+        XCTAssertEqual(queue.items.first?.status, .uploaded)
+    }
+
+    @MainActor
+    func testLegacyLinkOnlyItemIsNotRepostedOnRetry() async throws {
+        let (queue, tempDir) = makeQueue(config: config)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let legacy = #"[{"id":"7E57AAAA-0000-0000-0000-000000000003","createdAt":0,"kind":"socialLink","title":"t","sourceURL":"https://x.com/u/status/7","status":"linkOnly"}]"#
+        try Data(legacy.utf8).write(to: tempDir.appendingPathComponent("queue.json"))
+        let resolverURL = resolverURL
+        MockURLProtocol.store.reset { request, _ in
+            request.url!.absoluteString == resolverURL ? Self.ok(request.url!, 400) : Self.ok(request.url!, 204)
+        }
+        await queue.processPending(retryLinkOnly: true)
+        await queue.processPending(retryLinkOnly: true)
+        XCTAssertEqual(webhookPosts(), 0)
+        XCTAssertEqual(queue.items.first?.status, .linkOnly)
+    }
+
+    @MainActor
+    func testBackgroundHandoffIsNotUploadedAgainByTheApp() async throws {
+        let (queue, tempDir) = makeQueue(config: config)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        XCTAssertEqual(queue.config.validWebhookURL?.host, "127.0.0.1", "Background session must only reach the mock")
+        MockURLProtocol.store.reset { request, _ in Self.ok(request.url!, 204) }
+        let item = try queue.enqueueData(Data("fake-png".utf8), fileName: "a.png")
+        queue.scheduleBackgroundWebhookUploadIfPossible(for: item.id)   // share sheet closed before the upload ran
+        await queue.processPending(retryLinkOnly: true)                 // the app opens later
+        await queue.processItem(id: item.id)
+        XCTAssertEqual(webhookPosts(), 0, "The background session already posts this file")
+    }
+}
+
+private final class ResolveSwitch: @unchecked Sendable {
+    var on = false
 }

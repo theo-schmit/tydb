@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ShareViewController: UIViewController {
     private let model = ShareExtensionModel()
+    private var processing: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -18,12 +19,13 @@ final class ShareViewController: UIViewController {
         host.didMove(toParent: self)
 
         let inputItems = extensionContext?.inputItems as? [NSExtensionItem] ?? []
-        Task { @MainActor in
+        processing = Task { @MainActor in
             await model.handleInputItems(inputItems)
         }
     }
 
     private func finish() {
+        processing?.cancel()   // stop the foreground upload so it and the background one don't both post
         for id in model.enqueuedIDs {
             ShareQueue.shared.scheduleBackgroundWebhookUploadIfPossible(for: id)
         }
