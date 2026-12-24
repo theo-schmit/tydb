@@ -379,6 +379,16 @@ final class ImmersiveMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Answers `FlagNameBridge` replies; holds nothing, so the content controller retains no model.
+final class FlagNameMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ c: WKUserContentController,
+                               didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        let origin = message.frameInfo.securityOrigin
+        return (FlagNameBridge.reply(isMainFrame: message.frameInfo.isMainFrame,
+                                     scheme: origin.protocol, host: origin.host), nil)
+    }
+}
+
 struct WebView: UIViewRepresentable {
     let model: WebModel
 
@@ -397,6 +407,8 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(WKUserScript(
             source: "window.webkit.messageHandlers.tydbReady.postMessage(0)", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         config.userContentController.add(model, name: "tydbReady")
+        config.userContentController.addScriptMessageHandler(FlagNameMessageHandler(), contentWorld: .page,
+                                                             name: FlagNameBridge.handlerName)
         config.userContentController.addUserScript(Feedback.captureScript)
         #if DEBUG
         // `-tydbSaveForm window.open|location|anchor|mime`: a button that reaches a media file the given way.

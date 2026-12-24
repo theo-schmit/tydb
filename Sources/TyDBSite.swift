@@ -17,6 +17,12 @@ public enum TyDBSite {
 
     public static func isOwn(url: URL?) -> Bool { isOwn(url?.host) }
 
+    /// True only for exactly one of tyDB's own hosts, no subdomains.
+    public static func isOwnExact(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return hosts.contains(host)
+    }
+
     public static func url(_ path: String) -> URL { URL(string: path, relativeTo: origin)!.absoluteURL }
 
     /// URLSession follows a 301/302 by turning a POST into a GET with no body. When the redirect stays

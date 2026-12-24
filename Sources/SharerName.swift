@@ -55,3 +55,15 @@ public enum SharerName {
         }
     }
 }
+
+/// `await window.webkit.messageHandlers.tydbSharerName.postMessage('name')`: the site asks at flag time for
+/// "flagged by <name>". Only tyDB's own https main frame gets the saved name; everyone else gets nil.
+public enum FlagNameBridge {
+    public static let handlerName = "tydbSharerName"
+
+    /// Reads the name at call time, so a change in the menu applies to the next flag.
+    public static func reply(isMainFrame: Bool, scheme: String, host: String) -> String? {
+        guard isMainFrame, scheme.lowercased() == "https", TyDBSite.isOwnExact(host) else { return nil }
+        return SharerName.current
+    }
+}
