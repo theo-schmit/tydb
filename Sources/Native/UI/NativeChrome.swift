@@ -97,7 +97,7 @@ struct NativeHeader: View {
                 Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16).frame(minHeight: 44)
-            .contentShape(Capsule())
+            .contentShape(Capsule()).chromeTarget()
         }
         .buttonStyle(.plain)
         .glass(in: Capsule())
@@ -107,7 +107,7 @@ struct NativeHeader: View {
 
     private func tool(_ symbol: String, label: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle()).chromeTarget()
         }
         .buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier(id)
     }
@@ -249,7 +249,7 @@ struct NativeItemOverlay: View {
             }
             .multilineTextAlignment(.leading)
             .shadow(color: .black.opacity(0.35), radius: 4)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle()).chromeTarget()
         }
         .buttonStyle(.plain).foregroundStyle(.white)
         .accessibilityHint("Shows the description and transcript")
@@ -288,7 +288,7 @@ struct NativeItemOverlay: View {
 
     private func railIcon(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).contentTransition(.symbolEffect(.replace))
-            .frame(width: 48, height: 48).contentShape(Rectangle())
+            .frame(width: 48, height: 48).contentShape(Rectangle()).chromeTarget()
     }
 
     private func flash(_ flag: Binding<Bool>) {
@@ -315,7 +315,7 @@ struct NativeDetails: View {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(Caption.title(item)).font(.title2.bold())
-                        if let d = item.description { Text(Caption.markdown(d)).font(.body).foregroundStyle(.secondary) }
+                        if let d = item.description { Text(Caption.markdown(d)).font(.body).foregroundStyle(.white.opacity(0.85)) }
                     }
                     .padding(.vertical, 4)
                 }
@@ -345,6 +345,7 @@ struct NativeDetails: View {
                     LabeledContent("ID", value: item.id)
                 }
             }
+            .contentMargins(.top, 8, for: .scrollContent)
             .textSelection(.enabled)
             .navigationTitle("Details").navigationBarTitleDisplayMode(.inline)
             .toolbar {

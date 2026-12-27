@@ -109,16 +109,22 @@ final class NativeUIChromeTests: XCTestCase {
         tap(app, "chrome.caption")
         XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 3))
         shot("native", "caption-sheet")
-        app.navigationBars["Details"].swipeUp()
+        app.navigationBars["Details"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<4 where !(el(app, "chrome.transcript").exists && el(app, "chrome.transcript").isHittable) {
+            list.swipeUp(velocity: .slow)
+        }
         shot("native", "transcript-expanded")
         app.buttons["Spanish"].firstMatch.tap()
+        XCTAssertTrue(el(app, "chrome.transcript").waitForExistence(timeout: 3))
         XCTAssertTrue(el(app, "chrome.transcript").label.contains("Siéntate"))
         shot("native", "transcript-original")
         tap(app, "chrome.closeDetails")
         tap(app, "chrome.topics")
         XCTAssertTrue(app.navigationBars["Browse"].waitForExistence(timeout: 3))
         shot("native", "topics-open")
-        tap(app, "chrome.tag.Cats"); expectLog(app, "anchor:Cats")
+        tap(app, "chrome.tag.Among Us"); expectLog(app, "anchor:Among Us")
         tap(app, "chrome.random"); expectLog(app, "anchor:random")
         tap(app, "chrome.search")
         let field = app.searchFields.firstMatch

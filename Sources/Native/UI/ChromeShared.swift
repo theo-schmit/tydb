@@ -104,3 +104,31 @@ extension View {
         }
     }
 }
+
+/// Which points of a chrome's hosting view are really controls. SwiftUI buttons have no UIView of their own (on iOS 26
+/// a hit on one returns the hosting view itself), so a host that passes empty areas through to the page cannot tell a
+/// button from nothing. Every control in the chromes carries a marker view; the host asks here:
+///
+///     let v = super.hitTest(point, with: event)
+///     if v === self { return nil }
+///     return v === hostingView && !ChromeTarget.contains(point, in: self) ? nil : v
+@MainActor
+public enum ChromeTarget {
+    public static func contains(_ point: CGPoint, in view: UIView) -> Bool {
+        view.subviews.contains { sub in
+            guard !sub.isHidden else { return false }
+            let p = view.convert(point, to: sub)
+            return (sub is Marker && sub.bounds.contains(p)) || contains(p, in: sub)
+        }
+    }
+    final class Marker: UIView {}
+    struct Representable: UIViewRepresentable {
+        func makeUIView(context: Context) -> Marker { let v = Marker(); v.isUserInteractionEnabled = false; return v }
+        func updateUIView(_ v: Marker, context: Context) {}
+    }
+}
+
+extension View {
+    /// Marks this view's bounds as a control for the passthrough host.
+    func chromeTarget() -> some View { background(ChromeTarget.Representable().accessibilityHidden(true)) }
+}

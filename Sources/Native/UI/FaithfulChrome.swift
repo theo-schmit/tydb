@@ -162,7 +162,7 @@ struct FaithfulHeader: View {
             HStack(spacing: 0) {
                 Button { showSplash = true } label: {
                     SiteGlyph(d: SiteIcon.chevronUp, box: 25, weight: 2.083, size: 25).foregroundStyle(.white.opacity(0.3))
-                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                        .frame(width: 30, height: 30).contentShape(Rectangle()).chromeTarget()
                 }
                 .accessibilityLabel("Back to the start screen").accessibilityIdentifier("chrome.topics")
                 .padding(.trailing, 5)
@@ -190,7 +190,7 @@ struct FaithfulHeader: View {
                     else if query.isEmpty { searchFocused = false } else { query = "" }
                 } label: {
                     SiteGlyph(d: searchFocused ? SiteIcon.close : SiteIcon.search, box: 25, weight: 2.083, size: 25)
-                        .foregroundStyle(.white.opacity(0.3)).frame(width: 30, height: 30).contentShape(Rectangle())
+                        .foregroundStyle(.white.opacity(0.3)).frame(width: 30, height: 30).contentShape(Rectangle()).chromeTarget()
                         .rotationEffect(.degrees(searchFocused ? 90 : 0))
                 }
                 .accessibilityLabel(searchFocused ? "Clear search" : "Search").accessibilityIdentifier("chrome.search")
@@ -208,7 +208,7 @@ struct FaithfulHeader: View {
                         .overlay(alignment: .topTrailing) {
                             if queue.hasFailedItems { Circle().fill(.red).frame(width: 6, height: 6) }
                         }
-                        .frame(minWidth: 25, minHeight: 30).contentShape(Rectangle())
+                        .frame(minWidth: 25, minHeight: 30).contentShape(Rectangle()).chromeTarget()
                     }
                     .accessibilityLabel("tyDB Menu").accessibilityIdentifier("chrome.menu")
                     .padding(.leading, 15)
@@ -249,7 +249,7 @@ struct FaithfulHeader: View {
                 .background {
                     if lit { RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.5)).matchedGeometryEffect(id: "thumb", in: thumb) }
                 }
-                .contentShape(Rectangle())
+                .contentShape(Rectangle()).chromeTarget()
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
@@ -380,7 +380,7 @@ struct FaithfulItemOverlay: View {
         }
         .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.85), .init(color: .black.opacity(open ? 0 : 1), location: 1)],
                              startPoint: .top, endPoint: .bottom))
-        .contentShape(Rectangle())
+        .contentShape(Rectangle()).chromeTarget()
         .onTapGesture { open.toggle() }
         .accessibilityIdentifier("chrome.caption")
     }

@@ -185,13 +185,14 @@ private final class PreviewController: UIViewController {
     }
 }
 
-/// The engine's PassthroughView, copied so the harness proves hit testing under the same rule.
+/// The engine's PassthroughView with the `ChromeTarget` rule.
 @MainActor
 private final class Passthrough: UIView {
     weak var passthrough: UIView?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let v = super.hitTest(point, with: event)
-        return v === self || v === passthrough ? nil : v
+        if v === self { return nil }
+        return v === passthrough && !ChromeTarget.contains(point, in: self) ? nil : v
     }
 }
 #endif
