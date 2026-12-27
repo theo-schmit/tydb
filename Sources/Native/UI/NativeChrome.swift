@@ -28,7 +28,7 @@ private struct GlassGroup<C: View>: View {
 extension FeedAnchor {
     var symbol: String {
         switch kind {
-        case .video: "square.stack.fill"
+        case .video: "rectangle.stack.fill"
         case .topic: key == "latest" ? "clock.fill" : "number"
         case .search: "magnifyingglass"
         }
@@ -147,7 +147,7 @@ struct NativeBrowseSheet: View {
                 if trimmed.isEmpty {
                     Section {
                         row("Random", symbol: "shuffle", selected: state.anchor == nil && !state.inSideLane) { actions.selectAnchor(nil) }
-                        row("More Like This", symbol: "square.stack", selected: state.anchor?.kind == .video) { actions.openSideLane() }
+                        row("More Like This", symbol: "rectangle.stack", selected: state.anchor?.kind == .video) { actions.openSideLane() }
                     }
                 } else {
                     Section { row("Search for “\(trimmed)”", symbol: "magnifyingglass", selected: false, action: search) }
@@ -218,7 +218,7 @@ struct NativeItemOverlay: View {
         .padding(.bottom, max(WindowInsets.current.bottom, 8) + 36 + 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .background(alignment: .bottom) {
-            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.45), location: 0.5), .init(color: .black.opacity(0.75), location: 1)],
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.55), location: 0.5), .init(color: .black.opacity(0.8), location: 1)],
                            startPoint: .top, endPoint: .bottom)
                 .frame(height: 300).allowsHitTesting(false)
         }
@@ -264,7 +264,7 @@ struct NativeItemOverlay: View {
             }
             Menu {
                 Button("Copy Link", systemImage: "link") { ChromeClipboard.copyLink(item); flash($copied) }
-                Button("More Like This", systemImage: "square.stack", action: actions.openSideLane)
+                Button("More Like This", systemImage: "rectangle.stack", action: actions.openSideLane)
                 Button("Details", systemImage: "text.alignleft") { showDetails = true }
                 Divider()
                 let flagged = flags.flagged.contains(item.id)
@@ -369,7 +369,7 @@ struct NativeStatus: View {
         Group {
             switch status {
             case .loading: ProgressView().controlSize(.large)
-            case .empty: ContentUnavailableView("Nothing Here Yet", systemImage: "square.stack", description: Text("Try another topic or search."))
+            case .empty: ContentUnavailableView("Nothing Here Yet", systemImage: "rectangle.stack", description: Text("Try another topic or search."))
             case .error(let message):
                 ContentUnavailableView {
                     Label("Can’t Reach tyDB", systemImage: "wifi.exclamationmark")

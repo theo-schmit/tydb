@@ -15,8 +15,8 @@ final class NativeUIChromeTests: XCTestCase {
         var args = args
         if let mediaDir, args["-tydbPreviewMedia"] == nil {
             switch args["-tydbPreviewItem"] {
-            case nil: args["-tydbPreviewMedia"] = mediaDir + "/portrait.png"
-            case "square": args["-tydbPreviewMedia"] = mediaDir + "/square.png"
+            case nil: args["-tydbPreviewMedia"] = mediaDir + "/portrait\(style == "native" ? "-n" : "").png"
+            case "square": args["-tydbPreviewMedia"] = mediaDir + "/square\(style == "native" ? "-n" : "").png"
             default: break
             }
         }

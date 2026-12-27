@@ -417,8 +417,8 @@ struct FaithfulItemOverlay: View {
             }
             .padding(.vertical, -8)
 
-            Text(Caption.title(item)).font(Inter.bold(16)).foregroundStyle(.white).lineSpacing(4.5)
-                .padding(.top, 5).opacity(dim)
+            Text(Caption.title(item)).font(Inter.bold(16)).foregroundStyle(.white).lineSpacing(4.64)
+                .padding(.vertical, 2.32).padding(.top, 5).opacity(dim)
                 .accessibilityIdentifier("chrome.title")
 
             if let t = Caption.transcripts(item) {
@@ -461,7 +461,8 @@ struct FaithfulItemOverlay: View {
 
     /// Inter Regular 16/24, markdown with Inter Bold for strong runs.
     private func para(_ s: String) -> some View {
-        Text(Caption.markdown(s, bold: Inter.bold(16))).font(Inter.regular(16)).foregroundStyle(.white).lineSpacing(4.6)
+        Text(Caption.markdown(s, bold: Inter.bold(16))).font(Inter.regular(16)).foregroundStyle(.white).lineSpacing(4.64)
+            .padding(.vertical, 2.32)   // CSS puts half of the 24pt line's leading above the first line too
             .fixedSize(horizontal: false, vertical: true)
     }
 

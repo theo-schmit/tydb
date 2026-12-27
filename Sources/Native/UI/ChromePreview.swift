@@ -66,6 +66,7 @@ struct ChromePreview: View {
     static func still(_ item: FeedItem) async -> UIImage? {
         if item.url.pathExtension == "mp4" {
             let g = AVAssetImageGenerator(asset: AVURLAsset(url: item.url)); g.appliesPreferredTrackTransform = true
+            g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero   // the fixtures flash white each second
             return try? await UIImage(cgImage: g.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image)
         }
         return UIImage(contentsOfFile: item.url.path)
