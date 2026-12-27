@@ -15,6 +15,8 @@ public final class ItemPlayback {
     public var isActive = false
     public var isPlaying = false
     public var isScrubbing = false
+    /// Immersive mode: the page shows only the media, the player controls and the chrome's footer.
+    public var isImmersive = false
     public var currentTime: Double = 0
     public var duration: Double = 0
     /// Where the media itself is drawn (aspect-fitted), in page coordinates. Captions that sit under the media follow it.
@@ -31,13 +33,22 @@ public final class FeedHeaderState {
     /// True while the side lane (horizontal swipe) is showing related/topic items.
     public var inSideLane = false
     public var isImmersive = false
+    /// The header's search field has the keyboard; a touch on the feed then only puts it away.
+    public var isSearching = false
     public init() {}
 }
 
 /// What chrome can ask the engine to do.
 @MainActor
 public struct FeedActions {
-    public var selectAnchor: (FeedAnchor?) -> Void = { _ in }
+    /// Back to the shuffle ("random").
+    public var goHome: () -> Void = {}
+    /// Results slide in as a lane to the right.
+    public var search: (String) -> Void = { _ in }
+    /// Start a new feed: a topic, or nil for a fresh shuffle (the start screen's tags).
+    public var openFeed: (FeedAnchor?) -> Void = { _ in }
+    /// Something opaque covers the feed (the start screen): nothing may play behind it.
+    public var setCovered: (Bool) -> Void = { _ in }
     public var openSideLane: () -> Void = {}
     public var flag: (FeedItem) -> Void = { _ in }
     public var share: (FeedItem) -> Void = { _ in }

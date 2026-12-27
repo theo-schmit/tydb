@@ -36,7 +36,7 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         clipsToBounds = true
         accessibilityIdentifier = "enginePage-\(item.id)"
         self.overlay.view.backgroundColor = .clear
-        self.overlay.safeAreaRegions = .all
+        self.overlay.safeAreaRegions = .container    // the caption does not make room for the search's keyboard
         overlayContainer.passthrough = self.overlay.view
         for v in [media, overlayContainer, controls] as [UIView] { addSubview(v) }
         media.onSizeKnown = { [weak self] in self?.place() }
@@ -117,8 +117,8 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
 
     func setImmersive(_ on: Bool, animated: Bool) {
         immersive = on
-        let apply = { self.overlayContainer.alpha = on ? 0 : 1; self.place() }
-        overlayContainer.isUserInteractionEnabled = !on
+        playback.isImmersive = on       // the chrome swaps its caption for the immersive footer
+        let apply = { self.place() }
         controls.setImmersive(on)
         if animated { UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) } else { apply() }
     }

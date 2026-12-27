@@ -72,7 +72,7 @@ final class tyDBUITests: XCTestCase {
 
     func testShareQueueUI() {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueue"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://example.com/", "-tydbSeedShareQueue"]
         app.launch()
 
         let queueBtn = app.buttons["shareQueueButton"]
@@ -95,7 +95,7 @@ final class tyDBUITests: XCTestCase {
 
         // 1. Mixed active + completed: active visible, Completed (2) collapsed by default
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueueMixed"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://example.com/", "-tydbSeedShareQueueMixed"]
         app.launch()
 
         let queueBtn = app.buttons["shareQueueButton"]
@@ -130,7 +130,7 @@ final class tyDBUITests: XCTestCase {
 
         // 2. Only completed items: shows "No active uploads" + collapsed Completed (2)
         let app2 = XCUIApplication()
-        app2.launchArguments = ["-tydbHome", "https://example.com/", "-tydbSeedShareQueueCompletedOnly"]
+        app2.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://example.com/", "-tydbSeedShareQueueCompletedOnly"]
         app2.launch()
 
         let queueBtn2 = app2.buttons["shareQueueButton"]
@@ -147,7 +147,7 @@ final class tyDBUITests: XCTestCase {
 
     /// The app opens on the feed, already playing, and the splash is behind the wordmark.
     func testOpensOnFeedWithSplashBehindWordmark() {
-        let app = XCUIApplication(); app.launch()
+        let app = XCUIApplication(); app.launchArguments = ["-tydbFeed", "web"]; app.launch()
         let download = app.webViews.links["Download"].firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 30), "feed never rendered")
         sleep(3)
@@ -168,7 +168,7 @@ final class tyDBUITests: XCTestCase {
     /// (the feed swipes between items), so over the site the pull never reaches the scroll view.
     func testPullToRefresh() {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://example.com/"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://example.com/"]
         app.launch()
         let web = app.webViews.firstMatch
         XCTAssertTrue(web.waitForExistence(timeout: 30)); sleep(5)
@@ -182,7 +182,7 @@ final class tyDBUITests: XCTestCase {
 
     func testOfflineScreen() {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://offline.invalid/"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://offline.invalid/"]
         app.launch()
         sleep(8)
         try? app.debugDescription.write(toFile: "/tmp/tydb-shots/offline-tree.txt", atomically: true, encoding: .utf8)
@@ -240,7 +240,7 @@ final class tyDBUITests: XCTestCase {
     /// The real thing: the live site's own Download button, under a finger, checked in the Photos library.
     @MainActor private func saveLive(_ id: Int, _ kind: String) async {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/\(id)", "-tydbSaveLinger", "20"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://memes.marcomiralles.com/v/\(id)", "-tydbSaveLinger", "20"]
         app.launch()
         let download = app.webViews.links["Download"].firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 30), "no Save link")
@@ -253,7 +253,7 @@ final class tyDBUITests: XCTestCase {
     /// However else a page might reach a media file, it is saved and never shown.
     @MainActor private func saveForm(_ form: String, _ kind: String) async {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/8330", "-tydbSaveLinger", "20", "-tydbSaveForm", form]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://memes.marcomiralles.com/v/8330", "-tydbSaveLinger", "20", "-tydbSaveForm", form]
         app.launch()
         let button = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == 'Reach media'")).firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 30))
@@ -269,7 +269,7 @@ final class tyDBUITests: XCTestCase {
     /// Holding Save used to open the file in a browser through iOS's link preview.
     func testLongPressOnSaveStaysInApp() {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/8330", "-tydbSaveLinger", "20"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://memes.marcomiralles.com/v/8330", "-tydbSaveLinger", "20"]
         app.launch()
         let download = app.webViews.links["Download"].firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 30)); sleep(2)
@@ -285,7 +285,7 @@ final class tyDBUITests: XCTestCase {
     /// and scrubbing is not yanked back by the 2-second sync interval.
     func testVideoStartsFromBeginningAndScrubs() {
         let app = XCUIApplication()
-        app.launchArguments = ["-tydbHome", "https://memes.marcomiralles.com/v/8330"]
+        app.launchArguments = ["-tydbFeed", "web", "-tydbHome", "https://memes.marcomiralles.com/v/8330"]
         app.launch()
         let probe = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'videoStart='")).firstMatch
         XCTAssertTrue(probe.waitForExistence(timeout: 25), "video probe did not appear")

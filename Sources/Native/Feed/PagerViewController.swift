@@ -58,8 +58,11 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         view.backgroundColor = .black
         view.clipsToBounds = true
 
-        actions.selectAnchor = { [weak self] in self?.store.select($0) }
-        actions.openSideLane = { [weak self] in self?.animate(to: .right) }
+        actions.goHome = { [weak self] in self?.goHome() }
+        actions.search = { [weak self] in self?.search($0) }
+        actions.openFeed = { [weak self] in self?.openFeed($0) }
+        actions.setCovered = { [weak self] in if $0 { self?.coordinator.hold(.covered) } else { self?.coordinator.release(.covered) } }
+        actions.openSideLane = { [weak self] in self?.openSideLane() }
         actions.share = { [weak self] in self?.share($0) }
         actions.flag = { [weak self] in self?.flag($0) }
         actions.save = { SaveManager.shared.enqueue(url: $0.url, fileName: $0.fileName) }
@@ -98,6 +101,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         nc.addObserver(self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        Feedback.nativePage = { [weak self] in self.flatMap { p in p.store.current.map { ($0.pageURL.absoluteString, p.debugState) } } }
         store.start()
     }
 
@@ -106,12 +110,13 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let h = UIHostingController(rootView: chrome.header(state: headerState, actions: actions))
         h.view.backgroundColor = .clear
         h.sizingOptions = .intrinsicContentSize
+        h.safeAreaRegions = []
         addChild(h)
         headerContainer.passthrough = h.view
         h.view.translatesAutoresizingMaskIntoConstraints = false
         headerContainer.addSubview(h.view)
         NSLayoutConstraint.activate([
-            h.view.topAnchor.constraint(equalTo: headerContainer.safeAreaLayoutGuide.topAnchor),
+            h.view.topAnchor.constraint(equalTo: headerContainer.safeAreaLayoutGuide.topAnchor, constant: -FaithfulLayout.headerReach),
             h.view.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
             h.view.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
         ])
@@ -132,8 +137,11 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         rebuild()
     }
 
-    @objc private func willResignActive() { coordinator.suspend() }
-    @objc private func didBecomeActive() { if !(presentedViewController is SFSafariViewController) { coordinator.resume() } }
+    @objc private func willResignActive() { coordinator.hold(.background) }
+    @objc private func didBecomeActive() {
+        coordinator.release(.background)
+        coordinator.release(.interruption)   // iOS does not always say when an interruption ended
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -150,7 +158,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
 
     private func storeChanged() {
         headerState.topics = store.topics
-        headerState.anchor = store.lane.anchor
+        if pendingSlide == nil { headerState.anchor = store.lane.anchor }
         headerState.inSideLane = store.depth > 0
         // Mid-motion the neighbour set stays as it is; a page that arrived meanwhile appears at the next settle.
         guard axis == nil, spring == nil else { return }
@@ -173,6 +181,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         updatePlacement()
         layoutPages()
         updateStatus()
+        runPendingSlide()
         handoff()
         refreshControls()
     }
@@ -292,6 +301,10 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             // The last few points of a settle are imperceptible: finish them, so a tap then is a tap, not a catch.
             if let s = spring, abs(offset - s.target) < 12 { completeSpring() }
             wasSettlingAtTouch = spring != nil
+            if headerState.isSearching {          // this touch puts the keyboard away, nothing else
+                view.endEditing(true)
+                wasSettlingAtTouch = true
+            }
             if spring != nil { freeze() }
         case .ended, .cancelled, .failed:
             // Touched and let go without dragging: finish the interrupted settle from where it was held.
@@ -389,6 +402,81 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         setOffset(0, axis: a)
         let sign: CGFloat = dir == .down || dir == .right ? 1 : -1
         startSpring(to: sign * pageLength(a), velocity: 0, response: a == .vertical ? PagerPhysics.verticalResponse : PagerPhysics.horizontalResponse)
+    }
+
+    // MARK: lane changes from the header (feed-client.tsx handleSearch, handleRandom, branchRight, openFeed)
+
+    /// Set while a header action waits for the network: what to slide to when it is in. A swipe or another action
+    /// replaces it, so an answer that comes late never moves a feed the reader has moved on from.
+    private var pendingSlide: (dir: PageDirection, from: String?)?
+
+    private func slideWhenReady(_ dir: PageDirection) {
+        pendingSlide = (dir, settled?.id)
+        runPendingSlide()
+    }
+
+    private func runPendingSlide() {
+        guard let p = pendingSlide, axis == nil, spring == nil, !dragging else { return }
+        guard p.from == settled?.id else { pendingSlide = nil; syncHeader(); return }
+        guard neighbors[p.dir] != nil else { return }
+        pendingSlide = nil
+        animate(to: p.dir)
+    }
+
+    private func syncHeader() {
+        headerState.anchor = store.lane.anchor
+        headerState.inSideLane = store.depth > 0
+        updatePlacement()
+    }
+
+    /// End any motion where it is, before the lanes under it are replaced.
+    private func settleNow() {
+        stopSpring()
+        pendingSlide = nil
+        axis = nil
+        offset = 0
+    }
+
+    /// "topic": branch off this item. Its related items are usually here already; if not, slide when they are.
+    private func openSideLane() {
+        guard settled != nil else { return }
+        completeSpring()
+        slideWhenReady(.right)
+        store.ensureLoaded()
+    }
+
+    private func search(_ query: String) {
+        guard store.lane.anchor?.kind != .search || store.lane.anchor?.key != query else { return }
+        guard store.current != nil else { return openFeed(FeedAnchor(kind: .search, key: query, label: query)) }
+        completeSpring()
+        headerState.anchor = FeedAnchor(kind: .search, key: query, label: query)   // answer the reader at once
+        let from = settled?.id
+        Task {
+            do {
+                guard settled?.id == from else { return syncHeader() }
+                let found = try await store.search(query)
+                if found { slideWhenReady(.right) } else { syncHeader(); say("No memes found", "Nothing matched “\(query)”.") }
+            } catch { syncHeader(); say("Couldn't search", "tyDB didn't answer. Try again in a moment.") }
+        }
+    }
+
+    private func goHome() {
+        completeSpring()
+        Task {
+            do { if try await store.prepareHome() { slideWhenReady(.left) } }
+            catch { say("Couldn't load the feed", "tyDB didn't answer. Try again in a moment.") }
+        }
+    }
+
+    private func openFeed(_ anchor: FeedAnchor?) {
+        settleNow()
+        store.openFeed(anchor)
+    }
+
+    private func say(_ title: String, _ message: String) {
+        let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .default))
+        (presentedViewController ?? self).present(a, animated: true)
     }
 
     private func startSpring(to target: CGFloat, velocity: CGFloat, response: Double) {
@@ -518,9 +606,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     private func flag(_ item: FeedItem) {
         Task { [source = store.source] in
             do { try await source.flag(item, name: SharerName.current) } catch {
-                let a = UIAlertController(title: "Couldn't flag this meme", message: "tyDB didn't accept it. Try again later.", preferredStyle: .alert)
-                a.addAction(UIAlertAction(title: "OK", style: .default))
-                self.present(a, animated: true)
+                FlagStore.shared.unflag(item.id)     // it did not happen, so it must not look as if it had
+                self.say("Couldn't flag this meme", "tyDB didn't accept it. Try again in a moment.")
             }
         }
     }
@@ -540,22 +627,20 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let id = parts[i + 1]
         Task { [source = store.source] in
             if let item = try? await source.item(id: id) {
-                self.stopSpring()
-                self.axis = nil
-                self.offset = 0
+                self.settleNow()
                 self.store.show(item)
             } else {
                 // The site can still open it. The feed goes quiet first: never two videos at once.
                 let web = SFSafariViewController(url: url)
                 web.modalPresentationStyle = .fullScreen
                 web.delegate = self
-                self.coordinator.suspend()
+                self.coordinator.hold(.covered)
                 self.present(web, animated: true)
             }
         }
     }
 
-    func safariViewControllerDidFinish(_ controller: SFSafariViewController) { coordinator.resume() }
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) { coordinator.release(.covered) }
 
     // MARK: debug
 
@@ -580,7 +665,9 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             "index=\(store.lane.activeIndex)",
             String(format: "t=%.2f", t.0),
             String(format: "d=%.2f", t.1),
+            "anchor=\((store.lane.anchor?.label ?? "-").replacingOccurrences(of: " ", with: "_"))",
             "tol=\(coordinator.lastSeekTolerance == .zero ? 0 : 1)",
+            "clock=\(coordinator.clockReport)",
         ].joined(separator: " ")
     }
 

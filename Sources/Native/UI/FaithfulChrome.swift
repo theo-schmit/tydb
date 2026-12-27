@@ -160,15 +160,15 @@ struct FaithfulHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Button { showSplash = true } label: {
+                Button { searchFocused = false; showSplash = true } label: {
                     SiteGlyph(d: SiteIcon.chevronUp, box: 25, weight: 2.083, size: 25).foregroundStyle(.white.opacity(0.3))
-                        .frame(width: 30, height: 30).contentShape(Rectangle()).chromeTarget()
+                        .frame(width: 30, height: 30).reach(Self.reach(leading: 10, trailing: 2))
                 }
                 .accessibilityLabel("Back to the start screen").accessibilityIdentifier("chrome.topics")
                 .padding(.trailing, 5)
 
                 HStack(spacing: 5) {
-                    pill("random", lit: !topicLit, id: "chrome.random") { actions.selectAnchor(nil) }
+                    pill("random", lit: !topicLit, id: "chrome.random") { actions.goHome() }
                     pill("topic", lit: topicLit, id: "chrome.topic") { actions.openSideLane() }
                 }
 
@@ -176,9 +176,10 @@ struct FaithfulHeader: View {
                     TextField("", text: $query)
                         .font(Inter.medium(16)).foregroundStyle(.white).tint(.white)
                         .focused($searchFocused).submitLabel(.search)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .onSubmit(submit)
                         .padding(.leading, 10).padding(.trailing, 10).frame(height: 30)
-                        .opacity(searchFocused ? 1 : 0)
+                        .opacity(searchFocused ? 1 : 0).allowsHitTesting(searchFocused)
                         .accessibilityIdentifier("chrome.searchField")
                     Rectangle().fill(.white.opacity(0.5)).frame(height: 1).padding(.horizontal, 10)
                         .scaleEffect(x: searchFocused ? 1 : 0, anchor: .trailing).opacity(searchFocused ? 1 : 0)
@@ -190,10 +191,10 @@ struct FaithfulHeader: View {
                     else if query.isEmpty { searchFocused = false } else { query = "" }
                 } label: {
                     SiteGlyph(d: searchFocused ? SiteIcon.close : SiteIcon.search, box: 25, weight: 2.083, size: 25)
-                        .foregroundStyle(.white.opacity(0.3)).frame(width: 30, height: 30).contentShape(Rectangle()).chromeTarget()
-                        .rotationEffect(.degrees(searchFocused ? 90 : 0))
+                        .foregroundStyle(.white.opacity(0.3)).rotationEffect(.degrees(searchFocused ? 90 : 0))
+                        .frame(width: 30, height: 30).reach(Self.reach(leading: 7, trailing: 7))
                 }
-                .accessibilityLabel(searchFocused ? "Clear search" : "Search").accessibilityIdentifier("chrome.search")
+                .accessibilityLabel(!searchFocused ? "Search" : query.isEmpty ? "Close search" : "Clear search").accessibilityIdentifier("chrome.search")
 
                 // Where the site has its auto-scroll and view switches: the app's menu, at the same icon weight.
                 if !searchFocused {
@@ -208,7 +209,7 @@ struct FaithfulHeader: View {
                         .overlay(alignment: .topTrailing) {
                             if queue.hasFailedItems { Circle().fill(.red).frame(width: 6, height: 6) }
                         }
-                        .frame(minWidth: 25, minHeight: 30).contentShape(Rectangle()).chromeTarget()
+                        .frame(minWidth: 25, minHeight: 30).reach(Self.reach(leading: 8, trailing: 10))
                     }
                     .accessibilityLabel("tyDB Menu").accessibilityIdentifier("chrome.menu")
                     .padding(.leading, 15)
@@ -225,6 +226,9 @@ struct FaithfulHeader: View {
         }
         .padding(.top, FaithfulLayout.topGap)
         .padding(.horizontal, FaithfulLayout.gutter)
+        .padding(.vertical, FaithfulLayout.headerReach)     // room for the touch targets; the pager offsets the top half
+        .onChange(of: searchFocused) { _, on in state.isSearching = on }
+        .onChange(of: showSplash) { _, up in actions.setCovered(up) }
         .animation(.spring(duration: 0.4, bounce: 0), value: topicLit)
         .animation(.spring(duration: 0.3, bounce: 0), value: searchFocused)
         .fullScreenCover(isPresented: $showSplash) {
@@ -232,16 +236,20 @@ struct FaithfulHeader: View {
         }
     }
 
+    private static func reach(leading: CGFloat, trailing: CGFloat) -> EdgeInsets {
+        EdgeInsets(top: FaithfulLayout.headerReach, leading: leading, bottom: FaithfulLayout.headerReach, trailing: trailing)
+    }
+
     private func submit() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         searchFocused = false
         guard !q.isEmpty else { return }
-        actions.selectAnchor(FeedAnchor(kind: .search, key: q, label: q))
+        actions.search(q)
     }
 
     /// Lit: Figma's Topic Tag recipe, a 50% white thumb that slides between the pills, the word in black hard-light.
     private func pill(_ word: String, lit: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button { searchFocused = false; action() } label: {
             Text(word).font(Inter.semibold(14))
                 .foregroundStyle(lit ? Color.black : .white.opacity(0.5))
                 .blendMode(lit ? .hardLight : .normal)
@@ -249,7 +257,7 @@ struct FaithfulHeader: View {
                 .background {
                     if lit { RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.5)).matchedGeometryEffect(id: "thumb", in: thumb) }
                 }
-                .contentShape(Rectangle()).chromeTarget()
+                .reach(Self.reach(leading: 2, trailing: 3))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
@@ -275,10 +283,12 @@ struct FaithfulSplash: View {
                         SiteGlyph(d: SiteIcon.search, box: 25, weight: 2.083, size: 22).foregroundStyle(.white.opacity(0.5))
                         TextField("", text: $query, prompt: Text("Search memes or descriptions").foregroundStyle(.white.opacity(0.45)))
                             .font(Inter.regular(16)).foregroundStyle(.white).tint(.white)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .accessibilityIdentifier("chrome.splashSearch")
                             .submitLabel(.search).onSubmit {
                                 let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !q.isEmpty else { return }
-                                actions.selectAnchor(FeedAnchor(kind: .search, key: q, label: q)); dismiss()
+                                actions.search(q); dismiss()
                             }
                     }
                     .padding(.horizontal, 16).frame(height: 44)
@@ -291,10 +301,10 @@ struct FaithfulSplash: View {
                         .accessibilityIdentifier("chrome.wordmark")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 20) {
-                            tag("Random", icon: AnyView(DiceGlyph())) { actions.selectAnchor(nil); dismiss() }
+                            tag("Random", icon: AnyView(DiceGlyph())) { actions.openFeed(nil); dismiss() }
                             ForEach(topics) { t in
                                 tag(t.label, icon: t.id == "latest" ? AnyView(SiteGlyph(d: SiteIcon.clock, box: 20, weight: 1.75, size: 20)) : nil) {
-                                    actions.selectAnchor(FeedAnchor(kind: .topic, key: t.id, label: t.label)); dismiss()
+                                    actions.openFeed(FeedAnchor(kind: .topic, key: t.id, label: t.label)); dismiss()
                                 }
                             }
                         }
@@ -341,6 +351,7 @@ struct FaithfulItemOverlay: View {
     let actions: FeedActions
     /// The phone's two states: quiet (90%, half strength, faded, not scrollable) and open. A tap swaps them.
     @State private var open = false
+    @State private var captionScroll = ScrollPosition(edge: .top)
     @State private var showOriginal = false
     @State private var confirmed: String?
     private var flags = FlagStore.shared
@@ -354,14 +365,60 @@ struct FaithfulItemOverlay: View {
                 ? FaithfulLayout.mediaRect(in: geo.size, safeTop: WindowInsets.current.top, anchored: false) : playback.mediaRect
             let top = media.maxY + FaithfulLayout.gutter
             let height = max(0, geo.size.height - top)
-            band
-                .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
-                .position(x: geo.size.width / 2, y: top + height / 2)
+            ZStack(alignment: .bottom) {
+                if playback.isImmersive {
+                    footer.padding(.bottom, WindowInsets.current.bottom + PlayerControls.height)
+                        .frame(maxHeight: .infinity, alignment: .bottom).transition(.opacity)
+                } else {
+                    band
+                        .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
+                        .position(x: geo.size.width / 2, y: top + height / 2).transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: playback.isImmersive)
         }
         .ignoresSafeArea()
         .opacity(playback.isScrubbing ? 0.4 : 1)
         .animation(.easeOut(duration: 0.3), value: open)
         .onChange(of: playback.isActive) { _, active in if !active { open = false } }
+    }
+
+    /// immersive.tsx's footer: the title, then flag, download and share, over a soft shade.
+    private var footer: some View {
+        HStack(spacing: 12) {
+            Text(Caption.title(item)).font(Inter.semibold(14)).foregroundStyle(.white).lineLimit(1)
+                .accessibilityIdentifier("chrome.immersiveTitle")
+            Spacer(minLength: 0)
+            HStack(spacing: 0) { flagButton; saveButton; shareButton }.padding(.trailing, -7).chromeTarget()
+        }
+        .padding(.horizontal, 16)
+        .background(alignment: .bottom) {
+            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 170).offset(y: 96).allowsHitTesting(false)
+        }
+    }
+
+    private var flagButton: some View {
+        let flagged = flags.flagged.contains(item.id)
+        return actionButton(id: "chrome.flag", label: flagged ? "Flagged for review" : "Flag for review", lit: flagged) {
+            flags.flag(item, actions)
+        } icon: {
+            ZStack {
+                if flagged { SVGPath(d: SiteIcon.flagFill).fill().frame(width: 22, height: 22) }
+                SiteGlyph(d: SiteIcon.flag)
+            }
+        }
+        .disabled(flagged)
+    }
+
+    private var saveButton: some View {
+        actionButton(id: "chrome.save", label: "Download", lit: confirmed == "save") {
+            actions.save(item); confirm("save")
+        } icon: { SiteGlyph(d: confirmed == "save" ? SiteIcon.check : SiteIcon.download) }
+    }
+
+    private var shareButton: some View {
+        actionButton(id: "chrome.share", label: "Share", lit: false) { actions.share(item) } icon: { SiteGlyph(d: SiteIcon.share) }
     }
 
     private var band: some View {
@@ -370,6 +427,7 @@ struct FaithfulItemOverlay: View {
                 .padding(10).padding(.bottom, WindowInsets.current.bottom)
                 .scaleEffect(open ? 1 : 0.9, anchor: .top)
         }
+        .scrollPosition($captionScroll)
         .scrollDisabled(!open)
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
@@ -382,6 +440,8 @@ struct FaithfulItemOverlay: View {
                              startPoint: .top, endPoint: .bottom))
         .contentShape(Rectangle()).chromeTarget()
         .onTapGesture { open.toggle() }
+        // Quiet, it cannot be scrolled back to its buttons.
+        .onChange(of: open) { _, open in if !open { captionScroll.scrollTo(edge: .top) } }
         .accessibilityIdentifier("chrome.caption")
     }
 
@@ -392,26 +452,15 @@ struct FaithfulItemOverlay: View {
             HStack(spacing: 20) {
                 HStack(spacing: 8) {
                     label(item.id).opacity(dim)
-                    let flagged = flags.flagged.contains(item.id)
-                    actionButton(id: "chrome.flag", label: flagged ? "Flagged for review" : "Flag for review", lit: flagged) {
-                        flags.flag(item, actions)
-                    } icon: {
-                        ZStack {
-                            if flagged { SVGPath(d: SiteIcon.flagFill).fill().frame(width: 22, height: 22) }
-                            SiteGlyph(d: SiteIcon.flag)
-                        }
-                    }
-                    .disabled(flagged)
+                    flagButton
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 0) {
                     actionButton(id: "chrome.copyLink", label: "Copy link", lit: confirmed == "link") {
                         ChromeClipboard.copyLink(item); confirm("link")
                     } icon: { SiteGlyph(d: confirmed == "link" ? SiteIcon.check : SiteIcon.link) }
-                    actionButton(id: "chrome.save", label: "Download", lit: confirmed == "save") {
-                        actions.save(item); confirm("save")
-                    } icon: { SiteGlyph(d: confirmed == "save" ? SiteIcon.check : SiteIcon.download) }
-                    actionButton(id: "chrome.share", label: "Share", lit: false) { actions.share(item) } icon: { SiteGlyph(d: SiteIcon.share) }
+                    saveButton
+                    shareButton
                 }
                 .padding(.trailing, -11)
             }
@@ -443,9 +492,15 @@ struct FaithfulItemOverlay: View {
             if let d = item.description {
                 block { label("description"); para(d) }
             }
-            // The stat pair sits last on a phone; the native contract has no upload date, so media type only.
-            VStack(alignment: .leading, spacing: 0) { label("media type"); para(item.mediaType.rawValue) }
-                .padding(.top, 5).opacity(dim)
+            // The stat pair sits last on a phone, in two 157.55pt tracks.
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) { label("media type"); para(item.mediaType.rawValue) }
+                    .frame(width: 157.55, alignment: .leading)
+                if let d = Caption.date(item.dateUploaded) {
+                    VStack(alignment: .leading, spacing: 0) { label("date uploaded"); para(d) }.accessibilityIdentifier("chrome.date")
+                }
+            }
+            .padding(.top, 5).opacity(dim)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -146,9 +146,9 @@ final class NativeEnginePlaybackTests: XCTestCase {
         XCTAssertTrue(c.isPaused)
         pager.setOffset(pager.view.bounds.height * 0.6, axis: .vertical)
         XCTAssertEqual(c.playingCount, 1, "the next video plays even though the last one was paused")
-        c.suspend()
+        c.hold(.background)
         XCTAssertEqual(c.playingCount, 0)
-        c.resume()
+        c.release(.background)
         XCTAssertEqual(c.playingCount, 1)
     }
 

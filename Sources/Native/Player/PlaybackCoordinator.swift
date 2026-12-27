@@ -29,7 +29,9 @@ final class PlaybackCoordinator {
     var activeID: String? { activeItem?.id }
     /// Tap-to-pause. Cleared whenever another item becomes active.
     private(set) var userPaused = false
-    private var suspended = false
+    /// Why the feed is quiet although nobody paused it. Independent reasons, so one ending never overrules another.
+    enum Hold { case background, interruption, covered }
+    private var holds: Set<Hold> = []
     private var scrubbing = false
     private var lastRecovery: CFTimeInterval = 0
     private var playbacks: [String: ItemPlayback] = [:]
@@ -62,9 +64,9 @@ final class PlaybackCoordinator {
             let began = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if began { self.suspend() } else {
+                if began { self.hold(.interruption) } else {
                     try? AVAudioSession.sharedInstance().setActive(true)
-                    if UIApplication.shared.applicationState == .active { self.resume() }
+                    self.release(.interruption)
                 }
             }
         }
@@ -195,7 +197,7 @@ final class PlaybackCoordinator {
         onStateChange()
     }
 
-    private var shouldHold: Bool { userPaused || suspended || scrubbing }
+    private var shouldHold: Bool { userPaused || !holds.isEmpty || scrubbing }
 
     private func applyRate() {
         guard let item = activeItem, let slot = slots.first(where: { $0.item?.id == item.id }) else {
@@ -227,9 +229,9 @@ final class PlaybackCoordinator {
         onStateChange()
     }
 
-    /// Background: pause without forgetting whether the reader had paused.
-    func suspend() { suspended = true; applyRate(); onStateChange() }
-    func resume() { suspended = false; applyRate(); onStateChange() }
+    /// Quiet without forgetting whether the reader had paused.
+    func hold(_ why: Hold) { holds.insert(why); applyRate(); onStateChange() }
+    func release(_ why: Hold) { holds.remove(why); applyRate(); onStateChange() }
 
     private func loop(_ playerItem: AVPlayerItem?) {
         guard let slot = slots.first(where: { $0.player.currentItem === playerItem }) else { return }
@@ -251,6 +253,7 @@ final class PlaybackCoordinator {
     func skip(by delta: Double) {
         guard let item = activeItem else { return }
         let t = time(of: item)
+        guard t.duration > 0 else { return }
         let base = seeking ? chaseTime : t.current
         seek(to: min(max(0, base + delta), max(0, t.duration - 0.05)), tolerance: .zero)
     }
@@ -282,6 +285,14 @@ final class PlaybackCoordinator {
     func setScrubbing(_ on: Bool) {
         if scrubbing != on { scrubbing = on; applyRate() }
         if let id = activeID { playbacks[id]?.isScrubbing = on }
+    }
+
+    /// Whether the video on screen really moves: rate asked for / rate of its clock / status / buffer. For reports.
+    var clockReport: String {
+        guard let p = activePlayer, let i = p.currentItem else { return "-" }
+        let ahead = i.loadedTimeRanges.first.map { $0.timeRangeValue.end.seconds - i.currentTime().seconds } ?? 0
+        return "\(p.rate)/\(i.timebase.map { CMTimebaseGetRate($0) } ?? -1)/s\(i.status.rawValue)c\(p.timeControlStatus.rawValue)"
+            + "k\(i.isPlaybackLikelyToKeepUp ? 1 : 0)f\(i.isPlaybackBufferFull ? 1 : 0)e\(i.isPlaybackBufferEmpty ? 1 : 0)/\(String(format: "%.1f", ahead))"
     }
 
     // MARK: progress
@@ -323,7 +334,10 @@ extension PlaybackCoordinator {
             lastRecovery = CACurrentMediaTime()
             bind(slot, to: item)
             applyRate()
-        } else if slot.player.rate == 0 {
+        } else if slot.player.rate == 0, let playing = slot.player.currentItem {
+            // Ran dry on a slow connection: go on once there is enough to keep going, not a frame at a time.
+            guard playing.isPlaybackLikelyToKeepUp || playing.isPlaybackBufferFull || CACurrentMediaTime() - lastRecovery > 0.5 else { return }
+            lastRecovery = CACurrentMediaTime()
             applyRate()
         }
     }

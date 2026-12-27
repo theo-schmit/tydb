@@ -113,9 +113,12 @@ private final class PreviewController: UIViewController {
         default: break
         }
         var a = FeedActions()
-        a.selectAnchor = { [state, log, weak self] in
+        let follow: (FeedAnchor?) -> Void = { [state, log, weak self] in
             state.anchor = $0; state.inSideLane = false; log.text = "anchor:\($0?.label ?? "random")"; self?.relayout()
         }
+        a.goHome = { follow(nil) }
+        a.openFeed = follow
+        a.search = { follow(FeedAnchor(kind: .search, key: $0, label: $0)) }
         a.openSideLane = { [state, log, item, weak self] in state.anchor = .related(to: item); state.inSideLane = true; log.text = "sideLane"; self?.relayout() }
         a.flag = { [log] in log.text = "flag:\($0.id)" }
         a.share = { [log] in log.text = "share:\($0.id)" }
@@ -130,7 +133,7 @@ private final class PreviewController: UIViewController {
         bar.backgroundColor = .white.withAlphaComponent(0.28); bar.layer.cornerRadius = 1.5
         let fill = UIView(frame: CGRect(x: 0, y: 0, width: 90, height: 3)); fill.backgroundColor = .white; fill.layer.cornerRadius = 1.5; bar.addSubview(fill)
         for v in [mute, full, bar, time] { view.addSubview(v); if v !== full { v.isHidden = !item.isVideo } }
-        if ChromePreview.arg("-tydbPreviewImmersive") == "1" { state.isImmersive = true; overlayBox.isHidden = true; headerBox.isHidden = true }
+        if ChromePreview.arg("-tydbPreviewImmersive") == "1" { state.isImmersive = true; playback.isImmersive = true; headerBox.isHidden = true }
 
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         Task { if let image = await ChromePreview.still(item) { media.image = image; relayout() } }
@@ -152,7 +155,7 @@ private final class PreviewController: UIViewController {
         box.addSubview(h.view)
         h.view.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            h.view.topAnchor.constraint(equalTo: fill ? box.topAnchor : box.safeAreaLayoutGuide.topAnchor),
+            h.view.topAnchor.constraint(equalTo: fill ? box.topAnchor : box.safeAreaLayoutGuide.topAnchor, constant: fill ? 0 : -FaithfulLayout.headerReach),
             h.view.leadingAnchor.constraint(equalTo: box.leadingAnchor), h.view.trailingAnchor.constraint(equalTo: box.trailingAnchor),
         ])
         if fill { h.view.bottomAnchor.constraint(equalTo: box.bottomAnchor).isActive = true }

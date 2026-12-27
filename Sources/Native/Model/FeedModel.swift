@@ -14,6 +14,8 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
     public var transcriptLanguage: String?
     public var songTitle: String?
     public var songArtist: String?
+    /// ISO 8601, as the site's JSON has it.
+    public var dateUploaded: String?
     /// Absolute media URL (CDN) and poster/thumbnail URL. Fixtures use file:// URLs.
     public var url: URL
     public var thumbnail: URL?
@@ -25,10 +27,10 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
 
     public init(id: String, mediaType: MediaType, fileName: String, title: String? = nil, description: String? = nil,
                 transcript: String? = nil, transcriptOriginal: String? = nil, transcriptLanguage: String? = nil,
-                songTitle: String? = nil, songArtist: String? = nil, url: URL, thumbnail: URL? = nil) {
+                songTitle: String? = nil, songArtist: String? = nil, dateUploaded: String? = nil, url: URL, thumbnail: URL? = nil) {
         self.id = id; self.mediaType = mediaType; self.fileName = fileName; self.title = title
         self.description = description; self.transcript = transcript; self.transcriptOriginal = transcriptOriginal
-        self.transcriptLanguage = transcriptLanguage; self.songTitle = songTitle; self.songArtist = songArtist
+        self.transcriptLanguage = transcriptLanguage; self.songTitle = songTitle; self.songArtist = songArtist; self.dateUploaded = dateUploaded
         self.url = url; self.thumbnail = thumbnail
     }
 }

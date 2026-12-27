@@ -18,7 +18,9 @@ public struct FixtureFeedSource: FeedSource {
         let name = isImage ? imageNames[(n / 5) % imageNames.count] : videoNames[n % videoNames.count]
         guard let url = Bundle.main.url(forResource: name, withExtension: isImage ? "jpg" : "mp4") else { return nil }
         return FeedItem(id: "f\(lane)-\(n)", mediaType: isImage ? .image : .video, fileName: url.lastPathComponent,
-                        title: "Fixture \(lane) #\(n)", description: "Test item \(n) in the \(lane) lane (\(name)).",
+                        title: "Fixture \(lane) #\(n)", description: "Test item \(n) in the **\(lane)** lane (\(name)). See https://example.com/\(n) for more." + String(repeating: " A longer line, so that the open caption has something to scroll through.", count: n % 3 == 0 ? 12 : 0),
+                        transcript: n % 2 == 0 ? "Hello there" : nil, transcriptOriginal: n % 2 == 0 ? "Hola" : nil, transcriptLanguage: n % 2 == 0 ? "Spanish" : nil,
+                        songTitle: "Song \(n)", songArtist: "Artist", dateUploaded: "2026-03-07T12:08:10.251Z",
                         url: url, thumbnail: nil)
     }
 

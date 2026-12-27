@@ -8,7 +8,7 @@ enum PageDirection: CaseIterable { case up, down, left, right }
 
 @MainActor
 final class FeedStore {
-    struct Lane {
+    @MainActor struct Lane {
         var anchor: FeedAnchor?
         var seed: FeedItem?
         /// Index in the lane to the left that `seed` sits at.
@@ -19,8 +19,12 @@ final class FeedStore {
         var from: String?
         var end = false
         var loading = false
-        /// Bumped when the anchor changes, so a page requested for the old anchor is dropped.
-        var generation = 0
+        /// Unique per lane, so a page that arrives late finds the lane it was asked for (or finds it gone), wherever
+        /// the stack has moved it meanwhile.
+        var generation = Lane.nextGeneration()
+
+        @MainActor private static var generations = 0
+        @MainActor private static func nextGeneration() -> Int { generations += 1; return generations }
     }
 
     static let maxBranches = 3
@@ -28,13 +32,14 @@ final class FeedStore {
     static let prefetchDistance = 3
 
     let source: any FeedSource
-    let seed = UUID().uuidString
+    private(set) var seed = UUID().uuidString
     private(set) var lanes = [Lane()]
     private(set) var depth = 0
     /// Branches loaded ahead of the swipe, by seed id, so the side page is already there when the finger moves.
     private var related: [String: Lane] = [:]
     private var relatedLoading: Set<String> = []
     private(set) var topics: [Topic] = []
+    private var topicsLoading = false
     var onChange: () -> Void = {}
     /// Why the current lane has nothing to show, if loading it failed. Retried in the background while set.
     private(set) var failure: String?
@@ -80,9 +85,7 @@ final class FeedStore {
 
     /// Show one item now (an opened link); what follows is related to it.
     func show(_ item: FeedItem) {
-        var l = Lane(anchor: .related(to: item), items: [item])
-        l.generation = lanes[0].generation + 1
-        lanes = [l]
+        lanes = [Lane(anchor: .related(to: item), items: [item])]
         depth = 0
         onChange()
         ensureLoaded()
@@ -96,50 +99,90 @@ final class FeedStore {
         case .up: lanes[depth].activeIndex -= 1
         case .left: depth -= 1
         case .right:
-            if reopenableBranch != nil { depth += 1; break }
-            guard let item = current, var branch = related[item.id] else { return }
-            branch.seed = item
-            branch.forkIndex = lane.activeIndex
-            branch.activeIndex = 0
-            lanes = Array(lanes[...depth]) + [branch]
-            // Fold the oldest branch back past the cap: the next one hangs off the dropped lane's own fork.
-            if lanes.count - 1 > Self.maxBranches {
-                let dropped = lanes.remove(at: 1)
-                lanes[1].forkIndex = dropped.forkIndex
+            if reopenableBranch == nil {
+                guard let item = current, let branch = related[item.id] else { return }
+                attach(branch, to: item)
             }
-            depth = lanes.count - 1
+            depth += 1
         }
         ensureLoaded()
     }
 
-    /// The site's anchor semantics: advisory, never removes what is on screen. The current lane keeps everything up to
-    /// the item in view; only what comes after follows the new anchor.
-    func select(_ anchor: FeedAnchor?) {
-        var l = lanes[depth]
-        l.items = Array(l.items.prefix(l.activeIndex + 1))
-        l.anchor = anchor
-        l.anchorSpent = false
-        l.from = nil
-        l.end = false
-        l.loading = false
-        l.generation += 1
-        lanes = Array(lanes[...depth])
-        lanes[depth] = l
+    /// Hang `branch` off the item in view, replacing whatever was to the right.
+    private func attach(_ branch: Lane, to item: FeedItem) {
+        var branch = branch
+        branch.seed = item
+        branch.forkIndex = lane.activeIndex
+        branch.activeIndex = 0
+        lanes = Array(lanes[...depth]) + [branch]
+        // Fold the oldest branch back past the cap: the next one hangs off the dropped lane's own fork.
+        if lanes.count - 1 > Self.maxBranches {
+            let dropped = lanes.remove(at: 1)
+            lanes[1].forkIndex = dropped.forkIndex
+            depth -= 1
+        }
+    }
+
+    /// Start over on a new spine (feed-client `openFeed`): a topic from the start screen, or a fresh shuffle.
+    func openFeed(_ anchor: FeedAnchor?) {
+        seed = UUID().uuidString
+        failure = nil
+        lanes = [Lane(anchor: anchor)]
+        depth = 0
         onChange()
-        load(depth)
+        load(0)
+    }
+
+    /// Search (feed-client `handleSearch`): the results become a branch to the right of the item in view, ready for the
+    /// pager to slide to. False when nothing matched.
+    func search(_ query: String) async throws -> Bool {
+        let anchor = FeedAnchor(kind: .search, key: query, label: query)
+        let page = try await source.page(FeedPageRequest(anchor: anchor, seed: seed, seen: []))
+        guard let item = current, !page.items.isEmpty else { return false }
+        attach(Lane(anchor: anchor, items: page.items, anchorSpent: page.anchorSpent, from: page.from, end: page.end), to: item)
+        onChange()
+        return true
+    }
+
+    /// "random" (feed-client `handleRandom`): put the shuffle directly to the left, for the pager to slide back to.
+    /// On the shuffle's own spine that is the item branched from; on a topic's spine it is a fresh shuffle.
+    /// False when already there.
+    func prepareHome() async throws -> Bool {
+        if lanes[0].anchor == nil {
+            guard depth > 0 else { return false }
+            if depth > 1 { lanes = [lanes[0], lanes[depth]]; depth = 1 }
+        } else {
+            seed = UUID().uuidString
+            let here = lane.generation
+            let page = try await source.page(FeedPageRequest(anchor: nil, seed: seed, seen: []))
+            guard !page.items.isEmpty, lane.generation == here else { return false }
+            lanes = [Lane(items: page.items, anchorSpent: page.anchorSpent, from: page.from, end: page.end), lane]
+            depth = 1
+        }
+        onChange()
+        return true
     }
 
     func start() {
         load(0)
+        loadTopics()
+    }
+
+    private func loadTopics() {
+        guard topics.isEmpty, !topicsLoading else { return }
+        topicsLoading = true
         Task { [weak self, source] in
             let t = (try? await source.topics()) ?? []
-            self?.topics = t
-            self?.onChange()
+            guard let self else { return }
+            self.topicsLoading = false
+            self.topics = t
+            self.onChange()
         }
     }
 
     /// Page the current lane early and prefetch the current item's branch.
     func ensureLoaded() {
+        loadTopics()   // tried again on every turn of a page until it works
         if lane.activeIndex >= lane.items.count - Self.prefetchDistance { load(depth) }
         if let item = current, related[item.id] == nil, reopenableBranch == nil { loadRelated(item) }
     }
@@ -157,13 +200,13 @@ final class FeedStore {
         Task { [weak self, source] in
             let result: Result<FeedPage, any Error>
             do { result = .success(try await source.page(req)) } catch { result = .failure(error) }
-            guard let self, d < self.lanes.count, self.lanes[d].generation == generation else { return }
+            guard let self, let d = self.lanes.firstIndex(where: { $0.generation == generation }) else { return }
             self.lanes[d].loading = false
             guard case .success(let page) = result else {
                 self.failure = "Couldn't reach tyDB."
                 self.onChange()
                 try? await Task.sleep(for: Self.retryDelay)
-                if d == self.depth, d < self.lanes.count, self.lanes[d].generation == generation { self.ensureLoaded() }
+                if self.lane.generation == generation { self.ensureLoaded() }
                 return
             }
             self.failure = nil

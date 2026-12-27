@@ -108,6 +108,9 @@ extension UIWindow {
         return "\(short) (\(build))"
     }
 
+    /// The native feed's current meme and playback state, set by the pager.
+    static var nativePage: () -> (url: String, state: String)? = { nil }
+
     static func nativeSection() -> String {
         let d = UIDevice.current
         return """
@@ -126,7 +129,7 @@ extension UIWindow {
 
     static func buildReport(webView: WKWebView?) async -> String {
         var text = nativeSection() + "\n\n--- page ---\n"
-        guard let webView else { return text + "(no web view)\n" }
+        guard let webView else { return text + "native feed: \(nativePage()?.state ?? "not running")\n" }
         do {
             let json = try await webView.evaluateJavaScript(collectScript) as? String
             text += json ?? "(page returned no data)"
@@ -194,7 +197,7 @@ extension UIWindow {
             device: deviceModel(),
             iosVersion: UIDevice.current.systemVersion,
             appVersion: appVersion(),
-            pageUrl: webView?.url?.absoluteString ?? ""
+            pageUrl: webView?.url?.absoluteString ?? nativePage()?.url ?? ""
         )
         try await upload(payload: payload)
     }
@@ -223,6 +226,14 @@ extension UIWindow {
     /// Shake handler: capture a screenshot before presenting, then confirm and upload to `/api/feedback`.
     static func offer(webView: WKWebView?, skipConfirm: Bool = false) {
         guard !busy, let top = topController() else { return }
+        // On top of a sheet that is still closing nothing would appear, and `busy` would block every later try.
+        guard !top.isBeingDismissed else {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(50))
+                offer(webView: webView, skipConfirm: skipConfirm)
+            }
+            return
+        }
         busy = true
         let shot = screenshot()      // before the sheet covers the page
         #if DEBUG
@@ -436,6 +447,7 @@ private struct FeedbackSheetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(uiColor: .systemBackground))
         .preferredColorScheme(.dark)
+        .accessibilityElement(children: .contain)       // or every child would take the sheet's identifier
         .accessibilityIdentifier("feedbackSheet")
     }
 

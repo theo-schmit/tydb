@@ -56,4 +56,24 @@ final class NativeUICaptionTests: XCTestCase {
         store.flag(i, actions); store.flag(i, actions)
         XCTAssertEqual(sent, 1); XCTAssertTrue(store.flagged.contains("1"))
     }
+
+    func testLinksArePlainWordsAndDatesAreShort() {
+        let s = Caption.markdown("See https://a.test and [this](https://b.test), **bold**")
+        XCTAssertTrue(s.runs.allSatisfy { $0.link == nil })
+        XCTAssertEqual(String(s.characters), "See https://a.test and this, bold")
+        XCTAssertNotNil(Caption.date("2026-08-04T12:00:00.000Z"))
+        XCTAssertNotNil(Caption.date("2026-08-04T12:00:00Z"))
+        XCTAssertNil(Caption.date("yesterday")); XCTAssertNil(Caption.date(nil))
+    }
+
+    @MainActor func testAFlagThatFailedGoesOutAndCanBeTriedAgain() {
+        var sent = 0
+        var actions = FeedActions(); actions.flag = { _ in sent += 1 }
+        let store = FlagStore.shared, i = item()
+        store.flag(i, actions); store.flag(i, actions)
+        XCTAssertEqual(sent, 1); XCTAssertTrue(store.flagged.contains("1"))
+        store.unflag("1"); XCTAssertFalse(store.flagged.contains("1"))
+        store.flag(i, actions); XCTAssertEqual(sent, 2)
+        store.unflag("1")
+    }
 }

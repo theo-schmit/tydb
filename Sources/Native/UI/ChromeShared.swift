@@ -30,6 +30,12 @@ enum Caption {
     /// The site's title fallback.
     static func title(_ item: FeedItem) -> String { item.title ?? "Processing..." }
 
+    /// The site's `toLocaleDateString()`.
+    static func date(_ iso: String?) -> String? {
+        guard let iso, let d = try? Date(iso, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: iso.contains("."))) else { return nil }
+        return d.formatted(date: .numeric, time: .omitted)
+    }
+
     /// "es" → "Spanish"; full names ("Spanish", "English") pass through.
     static func languageName(_ code: String?) -> String? {
         guard let code, !code.isEmpty else { return nil }
@@ -42,6 +48,7 @@ enum Caption {
     static func markdown(_ text: String, bold: Font? = nil) -> AttributedString {
         var s = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
+        s.link = nil     // the site renders links as plain words; a blue one here would steal the caption's tap
         if let bold {
             for run in s.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
                 s[run.range].font = bold
@@ -62,6 +69,7 @@ final class FlagStore {
         flagged.insert(item.id)
         actions.flag(item)
     }
+    func unflag(_ id: String) { flagged.remove(id) }
 }
 
 enum ChromeClipboard {
@@ -76,6 +84,8 @@ public enum FaithfulLayout {
     static let mediaTop: CGFloat = 42, anchorLine: CGFloat = 30
     /// META_MIN: kept for the text whatever the media's shape.
     static let metaMin: CGFloat = 210
+    /// How far the header's touch targets reach above and below its 30pt row, without moving anything.
+    static let headerReach: CGFloat = 8
 
     public static func mediaRect(in size: CGSize, safeTop: CGFloat, anchored: Bool) -> CGRect {
         let top = safeTop + mediaTop + (anchored ? anchorLine : 0)
@@ -131,4 +141,10 @@ public enum ChromeTarget {
 extension View {
     /// Marks this view's bounds as a control for the passthrough host.
     func chromeTarget() -> some View { background(ChromeTarget.Representable().accessibilityHidden(true)) }
+
+    /// A touch target larger than what is drawn; the layout does not change.
+    func reach(_ e: EdgeInsets) -> some View {
+        padding(e).contentShape(Rectangle()).chromeTarget()
+            .padding(EdgeInsets(top: -e.top, leading: -e.leading, bottom: -e.bottom, trailing: -e.trailing))
+    }
 }
