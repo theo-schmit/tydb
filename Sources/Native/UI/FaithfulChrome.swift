@@ -17,7 +17,7 @@ struct FaithfulChrome: FeedChrome {
         AnyView(FaithfulSplash(state: state, playback: playback, actions: actions))
     }
     func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement {
-        MediaPlacement(box: FaithfulLayout.mediaRect(in: size, safeTop: safeArea.top, anchored: state.anchor != nil),
+        MediaPlacement(box: FaithfulLayout.mediaRect(in: size, safeTop: safeArea.top, anchored: state.anchor != nil, review: state.isReview),
                        alignTop: true, cornerRadius: FaithfulLayout.cornerRadius, controlsInMedia: true)
     }
     func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView {
@@ -122,6 +122,8 @@ enum SiteIcon {
     static let clock = "M10 5V10L13.333 11.667M18.333 10C18.333 14.602 14.602 18.333 10 18.333C5.398 18.333 1.667 14.602 1.667 10C1.667 5.398 5.398 1.667 10 1.667C14.602 1.667 18.333 5.398 18.333 10Z"
     static let diceBox = "M18 3.75H6C4.757 3.75 3.75 4.757 3.75 6V18C3.75 19.243 4.757 20.25 6 20.25H18C19.243 20.25 20.25 19.243 20.25 18V6C20.25 4.757 19.243 3.75 18 3.75Z"
     static let chevronDown = "M6 9L12 15L18 9"
+    // review-actions.tsx's robot, 24pt canvas.
+    static let robot = "M6 8H18C19.1046 8 20 8.89543 20 10V18C20 19.1046 19.1046 20 18 20H6C4.89543 20 4 19.1046 4 18V10C4 8.89543 4.89543 8 6 8ZM8 4H12V8M2 14H4M20 14H22M9 13V15M15 13V15"
 }
 
 /// A stroked site icon. `weight` is the SVG stroke width in canvas units.
@@ -158,11 +160,14 @@ struct DiceGlyph: View {
 /// The title line. On its own, because it is redrawn on every frame of a side swipe and the rest of the header is not.
 private struct LaneTitles: View {
     let state: FeedHeaderState
+    let onHold: () -> Void
     var body: some View {
         let titles = state.titles ?? state.anchor.map { [.init(text: $0.label, x: 0)] } ?? []
         ZStack {
             ForEach(Array(titles.enumerated()), id: \.offset) { _, t in
                 Text(t.text).font(Inter.bold(14)).foregroundStyle(.white.opacity(0.4)).lineLimit(1)
+                    .contentShape(Rectangle()).chromeTarget(!state.isReview)
+                    .onLongPressGesture(minimumDuration: ReviewHold.seconds, maximumDistance: ReviewHold.slop, perform: onHold)
                     .frame(maxWidth: .infinity).frame(height: 20).padding(.top, 10)
                     .accessibilityIdentifier("chrome.anchorLabel")
                     .offset(x: t.x)
@@ -177,6 +182,9 @@ struct FaithfulHeader: View {
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @Namespace private var thumb
+    /// A hold has just been answered: lifting the finger off the button is not a tap.
+    @State private var held = false
+    private var review = ReviewStore.shared
     private var queue = ShareQueue.shared
     private var settings = NativeSettings.shared
 
@@ -188,6 +196,7 @@ struct FaithfulHeader: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if state.isReview { reviewLine }
             HStack(spacing: 0) {
                 Button { searchFocused = false; actions.openStart() } label: {
                     SiteGlyph(d: SiteIcon.chevronUp, box: 25, weight: 2.083, size: 25).foregroundStyle(.white.opacity(0.3))
@@ -260,16 +269,41 @@ struct FaithfulHeader: View {
             }
             .frame(height: 30)
 
-            LaneTitles(state: state)
+            LaneTitles(state: state, onHold: hold)
         }
         .padding(.top, FaithfulLayout.topGap)
         .padding(.horizontal, FaithfulLayout.gutter)
         .padding(.vertical, FaithfulLayout.headerReach)     // room for the touch targets; the pager offsets the top half
         // Always as tall as with the title line, from the top down: the host never resizes, so the row never moves.
-        .frame(height: 2 * FaithfulLayout.headerReach + FaithfulLayout.headerRow + FaithfulLayout.anchorLine, alignment: .top)
+        .frame(height: 2 * FaithfulLayout.headerReach + FaithfulLayout.headerRow + FaithfulLayout.anchorLine
+            + (state.isReview ? FaithfulLayout.reviewLine : 0), alignment: .top)
         .onChange(of: searchFocused) { _, on in state.isSearching = on }
         .animation(.spring(duration: 0.2, bounce: 0), value: topicLit)
         .animation(.spring(duration: 0.2, bounce: 0), value: searchFocused)
+    }
+
+    /// "review mode · exit", and how many are left at the right.
+    private var reviewLine: some View {
+        ZStack {
+            Button(action: actions.exitReview) {
+                (Text("review mode · ") + Text("exit").underline()).font(Inter.light(11)).foregroundStyle(.white.opacity(0.6))
+                    .reach(EdgeInsets(top: 10, leading: 24, bottom: 6, trailing: 24))
+            }
+            .buttonStyle(.plain).accessibilityLabel("Review mode, exit").accessibilityIdentifier("chrome.exitReview")
+            if let n = review.count {
+                Text("count: \(n)").font(Inter.light(11)).monospacedDigit().foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .trailing).allowsHitTesting(false)
+                    .accessibilityIdentifier("chrome.reviewCount")
+            }
+        }
+        .frame(height: FaithfulLayout.reviewLine, alignment: .top)
+    }
+
+    private func hold() {
+        guard !state.isReview else { return }
+        held = true
+        Task { try? await Task.sleep(for: .seconds(4)); held = false }      // let go off the button, there was no tap to swallow
+        actions.enterReview()
     }
 
     private static func reach(leading: CGFloat, trailing: CGFloat, vertical: CGFloat = FaithfulLayout.headerReach) -> EdgeInsets {
@@ -285,7 +319,10 @@ struct FaithfulHeader: View {
 
     /// Lit: Figma's Topic Tag recipe, a 50% white thumb that slides between the pills, the word in black hard-light.
     private func pill(_ word: String, lit: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button { searchFocused = false; action() } label: {
+        Button {
+            if held { held = false; return }
+            searchFocused = false; action()
+        } label: {
             Text(word).font(Inter.semibold(14))
                 .foregroundStyle(lit ? Color.black : .white.opacity(0.5))
                 .padding(.horizontal, 10).frame(height: 30)
@@ -295,7 +332,9 @@ struct FaithfulHeader: View {
                 .reach(Self.reach(leading: 2, trailing: 3))
         }
         .buttonStyle(.plain)
+        .simultaneousGesture(LongPressGesture(minimumDuration: ReviewHold.seconds, maximumDistance: ReviewHold.slop).onEnded { _ in hold() })
         .accessibilityIdentifier(id)
+        .accessibilityAction(named: "Review mode", hold)
         .accessibilityAddTraits(lit ? .isSelected : [])
     }
 }
@@ -334,6 +373,10 @@ struct FaithfulSplash: View {
 
                     Spacer()
                     Text("tyDB").font(.custom("HelveticaNeue-Bold", fixedSize: 60)).foregroundStyle(.white.opacity(0.5))
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: ReviewHold.seconds, maximumDistance: ReviewHold.slop) {
+                            if !state.isReview { searching = false; actions.enterReview() }
+                        }
                         .accessibilityIdentifier("chrome.wordmark")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 20) {
@@ -397,6 +440,7 @@ struct FaithfulItemOverlay: View {
     @State private var showOriginal = false
     @State private var confirmed: String?
     private var flags = FlagStore.shared
+    private var review = ReviewStore.shared
 
     init(item: FeedItem, playback: ItemPlayback, actions: FeedActions) { self.item = item; self.playback = playback; self.actions = actions }
 
@@ -409,7 +453,10 @@ struct FaithfulItemOverlay: View {
             let height = max(0, geo.size.height - top)
             ZStack(alignment: .bottom) {
                 // The caption stays under the immersive footer, unseen: making it again would be a dropped frame.
-                band
+                VStack(spacing: 0) {
+                    if actions.vote != nil { voteRow(compact: false).frame(height: 44).padding(.top, -6) }
+                    band
+                }
                     .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
                     .position(x: geo.size.width / 2, y: top + height / 2)
                     .opacity(playback.isImmersive ? 0 : 1).allowsHitTesting(!playback.isImmersive).accessibilityHidden(playback.isImmersive)
@@ -432,13 +479,66 @@ struct FaithfulItemOverlay: View {
             Text(Caption.title(item)).font(Inter.semibold(14)).foregroundStyle(.white).lineLimit(1)
                 .accessibilityIdentifier("chrome.immersiveTitle")
             Spacer(minLength: 0)
-            HStack(spacing: 0) { flagButton; saveButton; shareButton }.padding(.trailing, -7).chromeTarget()
+            HStack(spacing: 0) {
+                if actions.vote != nil { voteRow(compact: true).padding(.trailing, 6) } else { flagButton }
+                saveButton; shareButton
+            }
+            .padding(.trailing, -7).chromeTarget()
         }
         .padding(.horizontal, 16)
         .background(alignment: .bottom) {
             LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 170).offset(y: 96).allowsHitTesting(false)
         }
+    }
+
+    /// Review mode's "keep" and "delete", 80pt apart under the media; in the immersive footer small, in the flag's place.
+    /// Once decided: "kept · undo".
+    private func voteRow(compact: Bool) -> some View {
+        let decision = review.decisions[item.id]
+        return HStack(spacing: compact ? 4 : 80 - 2 * 16) {
+            if let decision {
+                Button { actions.vote?(item, nil) } label: {
+                    (Text(decision == .kept ? "kept · " : "deleted · ").foregroundStyle(.white.opacity(0.6))
+                        + Text("undo").foregroundStyle(.white.opacity(0.85)))
+                        .modifier(VoteLabel(compact: compact))
+                }
+                .accessibilityIdentifier(compact ? "chrome.immersiveUndoVote" : "chrome.undoVote")
+            } else {
+                Button { actions.vote?(item, .kept) } label: { Text("keep").modifier(VoteLabel(compact: compact)) }
+                    .accessibilityIdentifier(compact ? "chrome.immersiveKeep" : "chrome.keep")
+                Button { actions.vote?(item, .deleted) } label: { Text("delete").modifier(VoteLabel(compact: compact)) }
+                    .accessibilityIdentifier(compact ? "chrome.immersiveDelete" : "chrome.delete")
+            }
+        }
+        .buttonStyle(.plain)
+        .chromeTarget(compact || !playback.isImmersive)
+    }
+
+    private struct VoteLabel: ViewModifier {
+        let compact: Bool
+        func body(content: Content) -> some View {
+            content.font(compact ? Inter.light(14) : Inter.regular(16)).foregroundStyle(.white.opacity(compact ? 0.6 : 0.85)).lineLimit(1).fixedSize()
+                .padding(.horizontal, compact ? 8 : 16).frame(height: 44).contentShape(Rectangle())
+        }
+    }
+
+    /// Who or what put it in the queue.
+    private var reason: some View {
+        let lines = FlagReason.lines(item)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let people = lines.people { Text(people) }
+            if let check = lines.check {
+                HStack(alignment: .top, spacing: 6) {
+                    SiteGlyph(d: SiteIcon.robot, box: 24, weight: 1.6, size: 16).padding(.top, 2).accessibilityLabel("Content check")
+                    Text(check)
+                }
+            }
+        }
+        .font(Inter.regular(14)).foregroundStyle(.white.opacity(0.75)).lineSpacing(3)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, 10)
+        .accessibilityElement(children: .combine).accessibilityIdentifier("chrome.flagReason")
     }
 
     private var flagButton: some View {
@@ -494,10 +594,11 @@ struct FaithfulItemOverlay: View {
 
     private var meta: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if actions.vote != nil { reason }
             HStack(spacing: 20) {
                 HStack(spacing: 8) {
                     label(item.id).opacity(dim)
-                    flagButton
+                    if actions.vote == nil { flagButton }
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 0) {

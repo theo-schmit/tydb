@@ -10,12 +10,43 @@ public protocol FeedSource: Sendable {
     func item(id: String) async throws -> FeedItem?
     /// Flag for review, with the saved sharer name when there is one.
     func flag(_ item: FeedItem, name: String?) async throws
+    /// The review queue's topics.
+    func reviewTopics() async throws -> [Topic]
+    /// Keep or delete a flagged meme, or undo that; undoing a keep hands back the receipt it gave.
+    func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt
 }
 
-/// The live site. `/api/feed`, `/api/feed/:id`, `/api/topics` and `/api/flag` are on the website branch
-/// `estudio/native-feed-api`, NOT deployed yet. Until they are, every feed falls back to `/api/search?q=`
-/// (deployed, used by the Discord bot); links and flags fail visibly.
-/// ponytail: delete `searchFallback` and `fallbackTopics` once the branch is deployed.
+public extension FeedSource {
+    func reviewTopics() async throws -> [Topic] { [] }
+    func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt { throw URLError(.unsupportedURL) }
+}
+
+/// The review queue of another source: the same feed, asked for from the other library.
+struct ReviewSource: FeedSource {
+    let base: any FeedSource
+    /// The server does not have review mode: it sent something else than the queue.
+    struct Unavailable: Error {}
+
+    func page(_ request: FeedPageRequest) async throws -> FeedPage {
+        var r = request
+        r.library = .review
+        let page = try await base.page(r)
+        // An older server ignores the field and sends the main feed, which must never get delete buttons.
+        guard page.library == .review else { throw Unavailable() }
+        if let n = page.libraryCount { await ReviewStore.shared.counted(n) }
+        return page
+    }
+    func topics() async throws -> [Topic] { try await base.reviewTopics() }
+    func item(id: String) async throws -> FeedItem? { try await base.item(id: id) }
+    func flag(_ item: FeedItem, name: String?) async throws { try await base.flag(item, name: name) }
+    func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt {
+        try await base.review(id, action, undoing: undoing)
+    }
+}
+
+/// The live site. If its feed API is ever missing (404), the main feed falls back to `/api/search?q=` (the Discord
+/// bot's); links, flags and review fail visibly. `/api/review` and `library: review` are on the website branch
+/// `estudio/native-review-api`: until that is deployed, review mode says it is not available.
 public struct LiveFeedSource: FeedSource {
     public var base: URL = TyDBSite.origin
     public var session: URLSession = TyDBSite.session
@@ -28,7 +59,7 @@ public struct LiveFeedSource: FeedSource {
         r.setValue("tyDB-iOS/2", forHTTPHeaderField: "User-Agent")
         r.httpBody = try JSONEncoder().encode(request)
         let (data, resp) = try await session.data(for: r)
-        if (resp as? HTTPURLResponse)?.statusCode == 404 {
+        if (resp as? HTTPURLResponse)?.statusCode == 404, request.library != .review {
             // No anchor: walk the stand-in topics, a different one per page and per launch.
             let words = Self.fallbackTopics
             let start = request.seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff }
@@ -46,6 +77,23 @@ public struct LiveFeedSource: FeedSource {
         if (resp as? HTTPURLResponse)?.statusCode == 404 { return Self.fallbackTopics }
         try Self.check(resp)
         return try Self.decoder.decode([Topic].self, from: data)
+    }
+
+    public func reviewTopics() async throws -> [Topic] {
+        let (data, resp) = try await session.data(from: URL(string: "/api/topics?library=review", relativeTo: base)!.absoluteURL)
+        try Self.check(resp)
+        return try Self.decoder.decode([Topic].self, from: data)
+    }
+
+    public func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt {
+        struct Body: Encodable { var id: String, action: ReviewAction, previousFlags: Int?, previousFlaggedBy: [String]? }
+        var r = URLRequest(url: URL(string: "/api/review", relativeTo: base)!.absoluteURL, timeoutInterval: 12)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONEncoder().encode(Body(id: id, action: action, previousFlags: undoing?.previousFlags, previousFlaggedBy: undoing?.previousFlaggedBy))
+        let (data, resp) = try await session.data(for: r)
+        try Self.check(resp)
+        return try Self.decoder.decode(ReviewReceipt.self, from: data)
     }
 
     public func item(id: String) async throws -> FeedItem? {

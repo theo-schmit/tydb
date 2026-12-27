@@ -16,6 +16,9 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
     public var songArtist: String?
     /// ISO 8601, as the site's JSON has it.
     public var dateUploaded: String?
+    /// Why the content check flagged it, and who reported it by name: shown in review mode.
+    public var auditReason: String?
+    public var flaggedBy: [String]?
     /// Absolute media URL (CDN) and poster/thumbnail URL. Fixtures use file:// URLs.
     public var url: URL
     public var thumbnail: URL?
@@ -30,11 +33,12 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
 
     public init(id: String, mediaType: MediaType, fileName: String, title: String? = nil, description: String? = nil,
                 transcript: String? = nil, transcriptOriginal: String? = nil, transcriptLanguage: String? = nil,
-                songTitle: String? = nil, songArtist: String? = nil, dateUploaded: String? = nil, url: URL, thumbnail: URL? = nil) {
+                songTitle: String? = nil, songArtist: String? = nil, dateUploaded: String? = nil,
+                auditReason: String? = nil, flaggedBy: [String]? = nil, url: URL, thumbnail: URL? = nil) {
         self.id = id; self.mediaType = mediaType; self.fileName = fileName; self.title = title
         self.description = description; self.transcript = transcript; self.transcriptOriginal = transcriptOriginal
         self.transcriptLanguage = transcriptLanguage; self.songTitle = songTitle; self.songArtist = songArtist; self.dateUploaded = dateUploaded
-        self.url = url; self.thumbnail = thumbnail
+        self.auditReason = auditReason; self.flaggedBy = flaggedBy; self.url = url; self.thumbnail = thumbnail
     }
 }
 
@@ -56,8 +60,27 @@ public struct FeedPage: Codable, Sendable {
     public var anchorSpent: Bool
     public var end: Bool
     public var from: String?
+    /// Which library it came from, and how many memes that has. Servers before the review API do not say.
+    public var library: FeedLibrary?
+    public var libraryCount: Int?
     public init(items: [FeedItem], anchorSpent: Bool = true, end: Bool = false, from: String? = nil) {
         self.items = items; self.anchorSpent = anchorSpent; self.end = end; self.from = from
+    }
+}
+
+/// The site's `Library`: the memes everyone sees, or the flagged ones waiting for a decision.
+public enum FeedLibrary: String, Codable, Sendable { case main, review }
+
+/// A decision in review mode, or taking one back (`/api/review`).
+public enum ReviewAction: String, Codable, Sendable { case keep, unkeep, delete, undelete }
+
+/// The server's answer to a decision: how many are left, and for a keep what undoing it needs.
+public struct ReviewReceipt: Codable, Sendable, Equatable {
+    public var count: Int
+    public var previousFlags: Int?
+    public var previousFlaggedBy: [String]?
+    public init(count: Int, previousFlags: Int? = nil, previousFlaggedBy: [String]? = nil) {
+        self.count = count; self.previousFlags = previousFlags; self.previousFlaggedBy = previousFlaggedBy
     }
 }
 
@@ -74,6 +97,8 @@ public struct FeedPageRequest: Codable, Sendable {
     public var seen: [String]
     public var anchorSpent: Bool
     public var from: String?
+    /// nil = main.
+    public var library: FeedLibrary?
     public init(anchor: FeedAnchor?, seed: String, seen: [String], anchorSpent: Bool = false, from: String? = nil) {
         self.anchor = anchor; self.seed = seed; self.seen = seen; self.anchorSpent = anchorSpent; self.from = from
     }

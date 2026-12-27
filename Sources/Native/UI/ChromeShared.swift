@@ -64,6 +64,30 @@ enum Caption {
     }
 }
 
+/// Why a meme is in the review queue (review-actions.tsx): people's names, else what the content check said, else that
+/// somebody reported it.
+enum FlagReason {
+    static func names(_ item: FeedItem) -> String? {
+        guard let n = item.flaggedBy?.filter({ !$0.isEmpty }), !n.isEmpty else { return nil }
+        let list = switch n.count {
+        case 1: n[0]
+        case 2: "\(n[0]) and \(n[1])"
+        default: n.dropLast().joined(separator: ", ") + ", and " + n[n.count - 1]
+        }
+        return "flagged by \(list)"
+    }
+    /// The people's line, and the check's (drawn with the robot).
+    static func lines(_ item: FeedItem) -> (people: String?, check: String?) {
+        let check = item.auditReason.flatMap { $0.isEmpty ? nil : $0 }
+        return (names(item) ?? (check == nil ? "flagged by user" : nil), check)
+    }
+}
+
+/// Holding the wordmark, "random", "topic" or the title for two seconds opens review mode (splash.tsx REVIEW_HOLD_MS).
+enum ReviewHold {
+    static let seconds = 2.0, slop: CGFloat = 12
+}
+
 /// Flag-for-review decisions for this session, so scrolling away and back keeps the filled flag (the site's
 /// `sessionDecisions`). The engine's `flag` action does the network write.
 @MainActor @Observable
@@ -88,13 +112,15 @@ public enum FaithfulLayout {
     public static let gutter: CGFloat = 10, headerRow: CGFloat = 30, topGap: CGFloat = 0, cornerRadius: CGFloat = 17.385
     /// The media starts 42pt under the safe area (0pt top gap + 30pt header row + 12pt gap), 30pt lower with the topic line showing.
     static let mediaTop: CGFloat = 42, anchorLine: CGFloat = 30
+    /// Review mode's line above the header row (feed-header.tsx).
+    static let reviewLine: CGFloat = 19
     /// META_MIN: kept for the text whatever the media's shape.
     static let metaMin: CGFloat = 210
     /// How far the header's touch targets reach above and below its 30pt row, without moving anything.
     static let headerReach: CGFloat = 8
 
-    public static func mediaRect(in size: CGSize, safeTop: CGFloat, anchored: Bool) -> CGRect {
-        let top = safeTop + mediaTop + (anchored ? anchorLine : 0)
+    public static func mediaRect(in size: CGSize, safeTop: CGFloat, anchored: Bool, review: Bool = false) -> CGRect {
+        let top = safeTop + mediaTop + (anchored ? anchorLine : 0) + (review ? reviewLine : 0)
         // --media-cap: 55.3svh + 71px - 5px. The title line's room comes out of the caption, never out of the media.
         let height = max(120, min(size.height * 0.553 + 66, size.height - (safeTop + mediaTop) - metaMin))
         return CGRect(x: gutter, y: top, width: size.width - 2 * gutter, height: height)

@@ -16,7 +16,7 @@ import UIKit
 
 @MainActor
 final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, @preconcurrency SFSafariViewControllerDelegate {
-    let store: FeedStore
+    private(set) var store: FeedStore
     let coordinator = PlaybackCoordinator()
     private(set) var chrome: any FeedChrome
     let headerState = FeedHeaderState()
@@ -76,6 +76,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         actions.share = { [weak self] in self?.share($0) }
         actions.flag = { [weak self] in self?.flag($0) }
         actions.save = { SaveManager.shared.enqueue(url: $0.url, fileName: $0.fileName) }
+        actions.enterReview = { [weak self] in self?.enterReview() }
+        actions.exitReview = { [weak self] in self?.exitReview() }
         actions.openMenu = { [weak self] in self?.present(UIHostingController(rootView: MenuSheet(webView: nil)), animated: true) }
 
         headerContainer.frame = view.bounds
@@ -114,6 +116,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         nc.addObserver(self, selector: #selector(didBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         Feedback.nativePage = { [weak self] in self.flatMap { p in p.store.item.map { ($0.pageURL.absoluteString, p.debugState) } } }
         store.start()
+        watchAutoplay()
     }
 
     private func installHeader() {
@@ -146,7 +149,6 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         axis = nil
         offset = 0
         rebuild()
-        watchAutoplay()
     }
 
     @objc private func willResignActive() { coordinator.hold(.background) }
@@ -193,6 +195,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let ids = Set(wanted.map(\.id) + [FeedItem.start.id])      // the start screen, once made, stays ready
         for id in Array(pages.keys) where !ids.contains(id) { dropPage(id) }
         for item in wanted where pages[item.id] == nil { pages[item.id] = makePage(item) }
+        for (id, page) in pages where id != settled?.id { page.resetZoom() }
         coordinator.forgetPlaybacks(keeping: ids)
         // Pool priority: on screen, then down, right, left, up (reels-physics §6: next first, previous kept warm).
         coordinator.prepare([settled, neighbors[.down], neighbors[.right], neighbors[.up]].compactMap { $0 }
@@ -223,6 +226,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         func box(_ anchor: FeedAnchor?) -> MediaPlacement {
             let s = FeedHeaderState()
             s.anchor = anchor
+            s.isReview = headerState.isReview
             return chrome.placement(in: view.bounds.size, safeArea: view.safeAreaInsets, state: s)
         }
         let here = box(store.lane.anchor)
@@ -289,6 +293,9 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         page.onSkip = { [weak self] in self?.coordinator.skip(by: $0) }
         page.onToggleImmersive = { [weak self] in self?.setImmersive(!(self?.isImmersive ?? false)) }
         page.tapsEnabled = { [weak self] in self.map { $0.spring == nil && !$0.wasSettlingAtTouch } ?? false }
+        page.isSettled = { [weak self] in self.map { $0.settled?.id == item.id && $0.spring == nil } ?? false }
+        page.onPinchBegan = { [weak self] in self?.dropSwipe() }
+        page.onZoomChanged = { [weak self] in self?.updateDebug() }
         page.controls.mute.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.coordinator.setMuted(!NativeSettings.shared.isMuted)
@@ -352,7 +359,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     /// How much of this item's own video (not its page: a landscape clip has empty space around it) is on screen.
     func visibleFraction(_ item: FeedItem) -> CGFloat {
         guard let page = pages[item.id] else { return 0 }
-        return PagerMath.visibleFraction(of: page.media.frame, shiftedBy: CGPoint(x: page.transform.tx, y: page.transform.ty), in: view.bounds.size)
+        return PagerMath.visibleFraction(of: page.mediaFrame, shiftedBy: CGPoint(x: page.transform.tx, y: page.transform.ty), in: view.bounds.size)
     }
 
     /// Drive the pager to `shown` on `a` — the one path for finger, spring and tests.
@@ -459,6 +466,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             guard let a = axis else { return }
             drag(toRaw: dragStartRaw - (a == .vertical ? t.y : t.x))
         case .ended, .cancelled:
+            guard dragging else { return }      // two fingers took over
             guard let a = axis else { dragging = false; grabbed = false; return }
             endDrag(velocity: -(a == .vertical ? v.y : v.x))
         default: break
@@ -485,6 +493,17 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         dragStart = offset
         dragStartRaw = abs(offset) > pageLength(a) ? offset
             : PagerMath.unconstrain(offset, hasPrev: neighbors[d.prev] != nil, hasNext: neighbors[d.next] != nil, pageLength: pageLength(a))
+    }
+
+    /// The finger that began a swipe was the first of two: the page goes back to its place, whatever its speed.
+    private func dropSwipe() {
+        if dragging {
+            dragging = false
+            pagerPan?.isEnabled = false
+            pagerPan?.isEnabled = true
+        }
+        grabbed = false
+        if let a = axis, spring == nil { startSpring(to: 0, velocity: 0, response: response(a)) }
     }
 
     /// Start a drag on `a`, from where that axis is: 0, or what is left of its drift.
@@ -587,11 +606,12 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         completeSpring()
         promised = true     // answer the reader at once
         setHeader(FeedAnchor(kind: .search, key: query, label: query), side: true)
-        let from = settled?.id
+        let from = settled?.id, store = store
         Task {
             do {
                 guard settled?.id == from else { return syncHeader() }
                 let found = try await store.search(query)
+                guard store === self.store else { return }
                 if found { slideWhenReady(.right) } else { syncHeader(); say("No memes found", "Nothing matched “\(query)”.") }
             } catch { syncHeader(); say("Couldn't search", "tyDB didn't answer. Try again in a moment.") }
         }
@@ -601,9 +621,13 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         completeSpring()
         promised = true
         setHeader(nil, side: false)
+        let store = store
         Task {
-            do { if try await store.prepareHome() { slideWhenReady(.left) } else { syncHeader() } }
-            catch { syncHeader(); say("Couldn't load the feed", "tyDB didn't answer. Try again in a moment.") }
+            do {
+                let ready = try await store.prepareHome()
+                guard store === self.store else { return }
+                if ready { slideWhenReady(.left) } else { syncHeader() }
+            } catch { syncHeader(); say("Couldn't load the feed", "tyDB didn't answer. Try again in a moment.") }
         }
     }
 
@@ -614,7 +638,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     private func openFeed(_ anchor: FeedAnchor?) {
         completeSpring()
         opening += 1
-        let mine = opening, fromStart = store.atStart
+        let mine = opening, fromStart = store.atStart, store = store
         Task {
             var called = false
             do {
@@ -720,6 +744,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
 
     /// A caption long enough to scroll keeps the drag until it reaches its edge; then the drag pages the feed.
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g === pagerPan, settled.flatMap({ pages[$0.id] })?.isZoomed == true { return false }     // it moves the media
         guard g === pagerPan, let pan = pagerPan, axis == nil || abs(offset) < 0.5,
               let hit = view.hitTest(pan.location(in: view), with: nil) else { return true }
         let t = pan.translation(in: view)
@@ -746,8 +771,10 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     private var dwell: Task<Void, Never>?
 
     /// On to the next item, unless the reader is touching the feed or looking at something over it.
-    @discardableResult private func autoAdvance() -> Bool {
-        guard NativeSettings.shared.autoplay, axis == nil, !grabbed, !dragging, !store.atStart, !coordinator.isHeld,
+    /// In review mode only a decision moves on (feed-client `handleReviewVote`): `voted`.
+    @discardableResult private func autoAdvance(voted: Bool = false) -> Bool {
+        guard NativeSettings.shared.autoplay, voted || !headerState.isReview, axis == nil, !grabbed, !dragging, !store.atStart, !coordinator.isHeld,
+              voted || settled.flatMap({ pages[$0.id] })?.isZoomed != true,
               presentedViewController == nil, neighbors[.down] != nil else { return false }
         animate(to: .down)
         return true
@@ -769,6 +796,69 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     private func watchAutoplay() {
         withObservationTracking { _ = NativeSettings.shared.autoplay } onChange: { [weak self] in
             Task { @MainActor in self?.armDwell(); self?.watchAutoplay() }
+        }
+    }
+
+    // MARK: review mode (the site's /review: feed-client.tsx with library "review")
+
+    /// The feed as it was, waiting for review mode to end.
+    private var mainStore: FeedStore?
+    private var enteringReview = false
+
+    private func enterReview() {
+        guard mainStore == nil, !enteringReview else { return }
+        enteringReview = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let queue = FeedStore(source: ReviewSource(base: store.source))
+        Task {
+            defer { enteringReview = false }
+            ReviewStore.shared.begin()
+            do {
+                guard try await queue.openFeed(nil, wanted: { true }) else {
+                    return say("Nothing left to review", "All flagged memes in the queue have been reviewed.")
+                }
+                mainStore = store
+                show(queue, review: true)
+            } catch is ReviewSource.Unavailable {
+                say("Review mode isn't available yet", "tyDB's server has to be updated first.")
+            } catch { say("Couldn't open review mode", "tyDB didn't answer. Try again in a moment.") }
+        }
+    }
+
+    private func exitReview() {
+        guard let main = mainStore else { return }
+        mainStore = nil
+        show(main, review: false)
+    }
+
+    private func vote(_ item: FeedItem, _ decision: ReviewStore.Decision?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        ReviewStore.shared.decide(item.id, decision, source: store.source) { [weak self] in
+            self?.say("Couldn't save that", "tyDB didn't accept it. Try again in a moment.")
+        }
+        if decision != nil, settled?.id == item.id { autoAdvance(voted: true) }
+    }
+
+    /// Put another feed on screen, where that one was left.
+    private func show(_ new: FeedStore, review: Bool) {
+        view.endEditing(true)
+        setGrid(false)
+        let before = view.snapshotView(afterScreenUpdates: false)
+        opening += 1        // whatever the old feed was still fetching is not for this one
+        dragging = false
+        grabbed = false
+        settleNow()
+        store.onChange = {}
+        store = new
+        store.onChange = { [weak self] in self?.storeChanged() }
+        headerState.isReview = review
+        headerState.topics = store.topics
+        syncHeader()
+        actions.vote = review ? { [weak self] in self?.vote($0, $1) } : nil
+        setChrome(chrome)
+        if let before {
+            view.addSubview(before)
+            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { before.alpha = 0 } completion: { _ in before.removeFromSuperview() }
         }
     }
 
@@ -809,6 +899,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
 
     private func gridContent() -> AnyView {
         let top = view.safeAreaInsets.top + FaithfulLayout.mediaTop + (store.lane.anchor == nil ? 0 : FaithfulLayout.anchorLine)
+            + (headerState.isReview ? FaithfulLayout.reviewLine : 0)
         return AnyView(FeedGrid(items: store.lane.items, currentID: store.item?.id, topInset: top, onPick: { [weak self] item in
             guard let self else { return }
             self.settleNow()
@@ -895,6 +986,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let id = parts[i + 1]
         Task { [source = store.source] in
             if let item = try? await source.item(id: id) {
+                self.exitReview()
                 self.settleNow()
                 self.store.show(item)
             } else {
@@ -943,6 +1035,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             "lag=\(Int(pauseLag * 1000))",
             "catches=\(catches)",
             "grid=\(headerState.isGrid ? 1 : 0)",
+            "library=\(headerState.isReview ? "review" : "main")",
+            String(format: "zoom=%.2f", settled.flatMap { pages[$0.id] }?.zoom.scale ?? 1),
         ].joined(separator: " ")
     }
 

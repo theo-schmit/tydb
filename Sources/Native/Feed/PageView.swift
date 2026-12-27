@@ -11,6 +11,8 @@ import UIKit
 // While the controls are hidden, a tap where they live (the bottom strip) brings them up without pausing.
 // None of the taps gate the pager's pan, which never waits
 // on any recognizer. Long press (0.3 s, 10 pt) toggles immersive and fails into the pan as soon as the finger moves.
+// In immersive mode two fingers zoom the media, 1x to 4x, and one finger then moves it around instead of paging. Only the
+// media's transform changes, so the video plays on; back at 1x everything is as before.
 
 @MainActor
 final class PageView: UIView, UIGestureRecognizerDelegate {
@@ -26,6 +28,11 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     var onToggleImmersive: () -> Void = {}
     /// False while the pager is mid-settle: a touch then only catches the page.
     var tapsEnabled: () -> Bool = { true }
+    /// Whether this is the page on screen: only that one can be zoomed.
+    var isSettled: () -> Bool = { true }
+    /// Two fingers have the page: a swipe the first of them began is off.
+    var onPinchBegan: () -> Void = {}
+    var onZoomChanged: () -> Void = {}
 
     init(item: FeedItem, playback: ItemPlayback, overlay: AnyView) {
         self.item = item
@@ -56,6 +63,12 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         for g in [tap, hold] {
             g.delegate = self
             g.cancelsTouchesInView = false
+            addGestureRecognizer(g)
+        }
+        singles = [tap, hold]
+        zoomPan.maximumNumberOfTouches = 1
+        for g in [pinch, zoomPan] as [UIGestureRecognizer] {     // these do cancel a button's touch
+            g.delegate = self
             addGestureRecognizer(g)
         }
     }
@@ -96,16 +109,112 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func longPress(_ g: UILongPressGestureRecognizer) {
-        if g.state == .began, tapsEnabled() { onToggleImmersive() }
+        if g.state == .began, tapsEnabled(), !isPinching { onToggleImmersive() }
+    }
+
+    // MARK: zoom (immersive only)
+
+    private lazy var pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+    private lazy var zoomPan = UIPanGestureRecognizer(target: self, action: #selector(zoomPanned(_:)))
+    private var singles: [UIGestureRecognizer] = []
+    private(set) var zoom = Zoom.identity { didSet { media.transform = zoom.transform; if (oldValue.scale == 1) != (zoom.scale == 1) { onZoomChanged() } } }
+    private var zoomSettle: UIViewPropertyAnimator?
+    /// Where the gesture under way began.
+    private var grip: (zoom: Zoom, at: CGPoint)?
+
+    var isPinching: Bool { pinch.numberOfTouches > 1 }
+    /// The media has the drag, not the pager.
+    var isZoomed: Bool { zoom.scale > 1 || isPinching }
+
+    private func fromCentre(_ g: UIGestureRecognizer) -> CGPoint {
+        let p = g.location(in: self)
+        return CGPoint(x: p.x - bounds.midX, y: p.y - bounds.midY)
+    }
+
+    /// Take hold of a media still settling, where it is drawn.
+    private func catchZoom() {
+        guard let a = zoomSettle else { return }
+        a.stopAnimation(true)
+        zoomSettle = nil
+        zoom = Zoom(media.transform)
+    }
+
+    private func settleZoom(to end: Zoom, speed: CGFloat = 0) {
+        guard end != zoom else { return }
+        let way = hypot(end.offset.x - zoom.offset.x, end.offset.y - zoom.offset.y)
+        let a = UIViewPropertyAnimator(duration: 0.4, timingParameters: UISpringTimingParameters(dampingRatio: 1, initialVelocity: CGVector(dx: way > 1 ? min(12, speed / way) : 0, dy: 0)))
+        a.addAnimations { self.zoom = end }
+        a.addCompletion { [weak self, weak a] _ in if let self, self.zoomSettle === a { self.zoomSettle = nil } }
+        a.startAnimation()
+        zoomSettle = a
+    }
+
+    func resetZoom() {
+        zoomSettle?.stopAnimation(true)
+        zoomSettle = nil
+        grip = nil
+        if zoom != .identity { zoom = .identity }
+    }
+
+    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        switch g.state {
+        case .began:
+            catchZoom()
+            for s in singles { s.isEnabled = false; s.isEnabled = true }     // neither a tap nor a hold any more
+            sideTap = nil
+            controls.quiet = false
+            onPinchBegan()
+            grip = (zoom, fromCentre(g))
+            g.scale = 1
+        case .changed:
+            // With one finger left the "centre" is that finger: wait for the second, then go on from here.
+            guard g.numberOfTouches > 1 else { grip = nil; return }
+            guard let grip else { self.grip = (zoom, fromCentre(g)); g.scale = 1; return }
+            zoom = grip.zoom.pinched(by: g.scale, from: grip.at, to: fromCentre(g))
+        case .ended, .cancelled, .failed:
+            let focus = grip?.at ?? .zero
+            grip = nil
+            settleZoom(to: zoom.settled(around: focus, media: media.bounds.size, page: bounds.size))
+            onZoomChanged()
+        default: break
+        }
+    }
+
+    @objc private func zoomPanned(_ g: UIPanGestureRecognizer) {
+        guard !isPinching || g.state == .ended || g.state == .cancelled else { return }
+        switch g.state {
+        case .began:
+            catchZoom()
+            g.setTranslation(.zero, in: self)       // the recognizer's slop is not part of it
+            grip = (zoom, .zero)
+        case .changed:
+            guard let grip else { return }
+            zoom = grip.zoom.panned(by: g.translation(in: self), media: media.bounds.size, page: bounds.size)
+        case .ended, .cancelled:
+            guard grip != nil, !isPinching else { return }
+            grip = nil
+            // A flick goes on a little, and stops at the edge.
+            let v = g.velocity(in: self), rest: CGFloat = 0.12
+            let thrown = Zoom(scale: zoom.scale, offset: CGPoint(x: zoom.offset.x + v.x * rest, y: zoom.offset.y + v.y * rest))
+            settleZoom(to: thrown.settled(media: media.bounds.size, page: bounds.size), speed: hypot(v.x, v.y))
+        default: break
+        }
     }
 
     // MARK: UIGestureRecognizerDelegate
 
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g === pinch { return immersive && isSettled() }
+        if g === zoomPan { return immersive && zoom.scale > 1 && !isPinching }
+        return true
+    }
+
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if item.isStart { return false }
+        if g === pinch { return true }      // two fingers are a pinch wherever they land, buttons included
         // A touch the chrome claimed (a button, the caption) is not for the player.
         if touch.view is UIControl || touch.view?.isDescendant(of: overlayContainer) == true { return false }
-        if !immersive, placement.controlsInMedia, !media.frame.contains(touch.location(in: self)) { return false }
+        if !immersive, placement.controlsInMedia, !mediaFrame.contains(touch.location(in: self)) { return false }
         return true
     }
 
@@ -114,6 +223,8 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     // MARK: state
 
     private var immersive = false
+    /// Where the media is at 1x.
+    private(set) var mediaFrame = CGRect.zero
     private(set) var placement = MediaPlacement(box: .zero)
 
     func setPlacement(_ p: MediaPlacement) {
@@ -130,7 +241,9 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         overlayContainer.frame = bounds
         let box = immersive || placement.box.isEmpty ? bounds : placement.box
         let rect = item.isStart ? bounds : media.fitted(in: box, alignTop: !immersive && placement.alignTop)
-        media.frame = rect
+        mediaFrame = rect
+        media.bounds.size = rect.size       // not `frame`, which means nothing while it is zoomed
+        media.center = CGPoint(x: rect.midX, y: rect.midY)
         media.layer.cornerRadius = immersive ? 0 : placement.cornerRadius
         controls.frame = !immersive && placement.controlsInMedia ? rect : bounds
         controls.layoutIfNeeded()
@@ -141,7 +254,7 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     func setImmersive(_ on: Bool, animated: Bool) {
         immersive = on
         playback.isImmersive = on       // the chrome swaps its caption for the immersive footer
-        let apply = { self.place() }
+        let apply = { self.resetZoom(); self.place() }
         controls.setImmersive(on)
         if animated { UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) } else { apply() }
     }

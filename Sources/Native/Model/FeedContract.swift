@@ -35,6 +35,8 @@ public final class FeedHeaderState {
     /// True while the side lane (horizontal swipe) is showing related/topic items.
     public var inSideLane = false
     public var isImmersive = false
+    /// Review mode: the feed is the queue of flagged memes, and each one can be kept or deleted.
+    public var isReview = false
     /// The current lane as a grid of stills instead of one at a time.
     public var isGrid = false
     /// The header's search field has the keyboard; a touch on the feed then only puts it away.
@@ -60,6 +62,10 @@ public struct FeedActions {
     public var share: (FeedItem) -> Void = { _ in }
     public var save: (FeedItem) -> Void = { _ in }
     public var openMenu: () -> Void = {}
+    public var enterReview: () -> Void = {}
+    public var exitReview: () -> Void = {}
+    /// Keep or delete in review mode; nil takes the decision back. Not set outside review mode.
+    var vote: ((FeedItem, ReviewStore.Decision?) -> Void)?
     public init() {}
 }
 

@@ -149,3 +149,59 @@ struct CriticalSpring {
 
     func isSettled(at t: CGFloat) -> Bool { abs(value(at: t) - target) < 0.5 && abs(speed(at: t)) < 20 }
 }
+
+/// Immersive mode's zoom: how much larger the media is drawn, and how far its centre is from the page's.
+struct Zoom: Equatable {
+    var scale: CGFloat = 1
+    var offset: CGPoint = .zero
+
+    static let identity = Zoom()
+    static let most: CGFloat = 4
+    /// Let go below this and it goes back to 1.
+    static let snap: CGFloat = 1.05
+    /// How the scale gives past its limits: the exponent of a power curve, so it is easily undone.
+    static let give: CGFloat = 0.35
+
+    init(scale: CGFloat = 1, offset: CGPoint = .zero) { self.scale = scale; self.offset = offset }
+    /// As a view was last drawn.
+    init(_ t: CGAffineTransform) { scale = t.a; offset = CGPoint(x: t.tx, y: t.ty) }
+
+    var transform: CGAffineTransform { CGAffineTransform(translationX: offset.x, y: offset.y).scaledBy(x: scale, y: scale) }
+
+    /// The fingers' scale → the shown one: past 1x and 4x it follows less and less.
+    static func banded(_ raw: CGFloat) -> CGFloat {
+        raw > most ? most * pow(raw / most, give) : raw < 1 ? pow(max(raw, 0.01), give) : raw
+    }
+    static func unbanded(_ shown: CGFloat) -> CGFloat {
+        shown > most ? most * pow(shown / most, 1 / give) : shown < 1 ? pow(shown, 1 / give) : shown
+    }
+
+    /// Pinched from here: what was under `start` (from the page's centre) is under `now`, at `factor` times the size.
+    func pinched(by factor: CGFloat, from start: CGPoint, to now: CGPoint) -> Zoom {
+        let z = Self.banded(Self.unbanded(scale) * factor), k = z / scale
+        return Zoom(scale: z, offset: CGPoint(x: now.x - (start.x - offset.x) * k, y: now.y - (start.y - offset.y) * k))
+    }
+
+    /// How far the centre can go before an edge of the media comes inside the page's; 0 where it is smaller than the page.
+    func reach(_ media: CGSize, in page: CGSize) -> CGPoint {
+        CGPoint(x: max(0, (media.width * scale - page.width) / 2), y: max(0, (media.height * scale - page.height) / 2))
+    }
+
+    /// Dragged by `d`, giving like a scroll view's edge past the media's own.
+    func panned(by d: CGPoint, media: CGSize, page: CGSize) -> Zoom {
+        let r = reach(media, in: page)
+        func give(_ v: CGFloat, _ most: CGFloat, _ length: CGFloat) -> CGFloat {
+            abs(v) <= most ? v : (v < 0 ? -1 : 1) * (most + PagerMath.rubberBand(abs(v) - most, dimension: length))
+        }
+        return Zoom(scale: scale, offset: CGPoint(x: give(offset.x + d.x, r.x, page.width), y: give(offset.y + d.y, r.y, page.height)))
+    }
+
+    /// Where it comes to rest when let go: between 1x and 4x around `focus`, with no empty band the page need not show.
+    func settled(around focus: CGPoint = .zero, media: CGSize, page: CGSize) -> Zoom {
+        guard scale >= Self.snap else { return .identity }
+        var z = self
+        if scale > Self.most { z = Zoom(scale: Self.most, offset: CGPoint(x: focus.x - (focus.x - offset.x) * Self.most / scale, y: focus.y - (focus.y - offset.y) * Self.most / scale)) }
+        let r = z.reach(media, in: page)
+        return Zoom(scale: z.scale, offset: CGPoint(x: max(-r.x, min(r.x, z.offset.x)), y: max(-r.y, min(r.y, z.offset.y))))
+    }
+}
