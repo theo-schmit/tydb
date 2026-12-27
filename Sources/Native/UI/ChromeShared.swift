@@ -1,0 +1,134 @@
+import SwiftUI
+import UIKit
+
+// OWNED BY THE UI WORKER. What both chrome styles share: caption text rules ported from the site, the session's
+// flag decisions, copy-link, and the faithful media geometry.
+
+/// The caption fields as the site derives them (components/feed/feed-meta.tsx, lib/transcript.ts).
+enum Caption {
+    /// lib/transcript.ts `spokenTranscript`: Gemini's "No transcript available."-style notes count as none.
+    static func spoken(_ text: String?) -> String? {
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard text.count <= 120 else { return text }
+        return text.wholeMatch(of: placeholder) == nil ? text : nil
+    }
+    nonisolated(unsafe) private static let placeholder =
+        /(?i)^\W*(?:none|n\/a|not\s+applicable|no(?:\s+\w+){0,2}\s+(?:transcript|audio|dialogue|speech|spoken|caption|text|words|voice)s?\b.*|transcript\s+(?:is\s+)?(?:not\s+available|unavailable)\b.*)\W*$/
+
+    /// English transcript, and the original only when there is an English one to toggle from (as the site does).
+    static func transcripts(_ item: FeedItem) -> (english: String, original: String?)? {
+        guard let english = spoken(item.transcript) else { return nil }
+        return (english, spoken(item.transcriptOriginal))
+    }
+
+    /// The site's song field: only when both title and artist are known, "<title> by <artist>".
+    static func song(_ item: FeedItem) -> String? {
+        guard let t = item.songTitle, let a = item.songArtist, !t.isEmpty, !a.isEmpty else { return nil }
+        return "\(t) by \(a)"
+    }
+
+    /// The site's title fallback.
+    static func title(_ item: FeedItem) -> String { item.title ?? "Processing..." }
+
+    /// "es" → "Spanish"; full names ("Spanish", "English") pass through.
+    static func languageName(_ code: String?) -> String? {
+        guard let code, !code.isEmpty else { return nil }
+        if code.count <= 3, let name = Locale(identifier: "en").localizedString(forLanguageCode: code) { return name }
+        return code.prefix(1).uppercased() + code.dropFirst()
+    }
+
+    /// Inline markdown (the analysis bolds the nouns the joke turns on). `bold` restyles strong runs, for fonts
+    /// SwiftUI cannot embolden by itself (Inter is registered as separate faces).
+    static func markdown(_ text: String, bold: Font? = nil) -> AttributedString {
+        var s = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+        if let bold {
+            for run in s.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
+                s[run.range].font = bold
+            }
+        }
+        return s
+    }
+}
+
+/// Flag-for-review decisions for this session, so scrolling away and back keeps the filled flag (the site's
+/// `sessionDecisions`). The engine's `flag` action does the network write.
+@MainActor @Observable
+final class FlagStore {
+    static let shared = FlagStore()
+    private(set) var flagged: Set<String> = []
+    func flag(_ item: FeedItem, _ actions: FeedActions) {
+        guard !flagged.contains(item.id) else { return }
+        flagged.insert(item.id)
+        actions.flag(item)
+    }
+}
+
+enum ChromeClipboard {
+    /// The site copies the item's own page, `/v/:id`.
+    @MainActor static func copyLink(_ item: FeedItem) { UIPasteboard.general.url = item.pageURL }
+}
+
+/// The site's phone layout: the media in a capped box under the header, the metadata right below it (feed-client.tsx).
+public enum FaithfulLayout {
+    public static let gutter: CGFloat = 10, headerRow: CGFloat = 30, topGap: CGFloat = 5, cornerRadius: CGFloat = 17.385
+    /// The media starts 42pt under the header's top gap, 30pt lower with the topic line showing.
+    static let mediaTop: CGFloat = 47, anchorLine: CGFloat = 30
+    /// META_MIN: kept for the text whatever the media's shape.
+    static let metaMin: CGFloat = 210
+
+    public static func mediaRect(in size: CGSize, safeTop: CGFloat, anchored: Bool) -> CGRect {
+        let top = safeTop + mediaTop + (anchored ? anchorLine : 0)
+        // --media-cap: 55.3svh + 71px - 5px.
+        let height = max(120, min(size.height * 0.553 + 66, size.height - top - metaMin))
+        return CGRect(x: gutter, y: top, width: size.width - 2 * gutter, height: height)
+    }
+}
+
+/// The key window's safe area, for overlays the engine may lay out edge to edge.
+@MainActor enum WindowInsets {
+    static var current: UIEdgeInsets {
+        (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            .flatMap { $0.keyWindow ?? $0.windows.first }?.safeAreaInsets) ?? .zero
+    }
+}
+
+extension View {
+    /// Liquid Glass on iOS 26, a material on 18–25.
+    @ViewBuilder func glass<S: Shape>(in shape: S, interactive: Bool = true) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            background(.ultraThinMaterial, in: shape)
+                .overlay(shape.stroke(.white.opacity(0.14), lineWidth: 0.5))
+        }
+    }
+}
+
+/// Which points of a chrome's hosting view are really controls. SwiftUI buttons have no UIView of their own (on iOS 26
+/// a hit on one returns the hosting view itself), so a host that passes empty areas through to the page cannot tell a
+/// button from nothing. Every control in the chromes carries a marker view; the host asks here:
+///
+///     let v = super.hitTest(point, with: event)
+///     if v === self { return nil }
+///     return v === hostingView && !ChromeTarget.contains(point, in: self) ? nil : v
+@MainActor
+public enum ChromeTarget {
+    public static func contains(_ point: CGPoint, in view: UIView) -> Bool {
+        view.subviews.contains { sub in
+            guard !sub.isHidden else { return false }
+            let p = view.convert(point, to: sub)
+            return (sub is Marker && sub.bounds.contains(p)) || contains(p, in: sub)
+        }
+    }
+    final class Marker: UIView {}
+    struct Representable: UIViewRepresentable {
+        func makeUIView(context: Context) -> Marker { let v = Marker(); v.isUserInteractionEnabled = false; return v }
+        func updateUIView(_ v: Marker, context: Context) {}
+    }
+}
+
+extension View {
+    /// Marks this view's bounds as a control for the passthrough host.
+    func chromeTarget() -> some View { background(ChromeTarget.Representable().accessibilityHidden(true)) }
+}
