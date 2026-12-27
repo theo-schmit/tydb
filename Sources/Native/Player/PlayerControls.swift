@@ -108,6 +108,8 @@ final class PlayerControls: UIView {
     /// The controls that come and go; the pause icon and the skip hint have their own rules.
     private var fading: [UIView] { [progress, remaining, mute, fullscreen] }
     private(set) var isShown = false
+    /// Called whenever the bottom controls strip reveals or hides so overlays (e.g. Smart Captions) can shift cleanly.
+    var onVisibilityChange: () -> Void = {}
     private var paused = false
     private var idle: Task<Void, Never>?, hint: Task<Void, Never>?
     /// Holds back the pause icon and the controls while a tap may still turn out to be half of a double tap.
@@ -225,6 +227,7 @@ final class PlayerControls: UIView {
     func reveal() {
         if !isShown {
             isShown = true
+            onVisibilityChange()
             UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) { for v in self.fading { v.alpha = 1 } }
         }
         hide(after: Self.idleSeconds)
@@ -245,6 +248,7 @@ final class PlayerControls: UIView {
         idle?.cancel()
         guard isShown, !Self.alwaysShown else { return }
         isShown = false
+        onVisibilityChange()
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) { for v in self.fading { v.alpha = 0 } }
     }
 

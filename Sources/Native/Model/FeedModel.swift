@@ -18,6 +18,10 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
     public var dateUploaded: String?
     /// How many readers like it; nil from a server that does not count, and then there is no heart.
     public var likes: Int?
+    /// Smart Captions: nil = unscanned, true = burned-in captions present, false = no burned-in captions.
+    public var hasCaptions: Bool?
+    /// True when timestamped subtitle cues exist on the server (`/api/subtitles/[id]`).
+    public var hasSubtitles: Bool?
     /// Why the content check flagged it, and who reported it by name: shown in review mode.
     public var auditReason: String?
     public var flaggedBy: [String]?
@@ -27,6 +31,8 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
 
     public enum MediaType: String, Codable, Sendable { case image, video }
     public var isVideo: Bool { mediaType == .video }
+    /// Strictly requires a video explicitly classified as having no burned-in captions (`hasCaptions == false`).
+    public var isEligibleForSmartCaptions: Bool { isVideo && hasCaptions == false }
     /// The start screen, which the pager treats as the page above the first meme.
     public static let start = FeedItem(id: "start", mediaType: .image, fileName: "", url: URL(string: "about:blank")!)
     public var isStart: Bool { id == Self.start.id }
@@ -36,11 +42,13 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
     public init(id: String, mediaType: MediaType, fileName: String, title: String? = nil, description: String? = nil,
                 transcript: String? = nil, transcriptOriginal: String? = nil, transcriptLanguage: String? = nil,
                 songTitle: String? = nil, songArtist: String? = nil, dateUploaded: String? = nil, likes: Int? = nil,
+                hasCaptions: Bool? = nil, hasSubtitles: Bool? = nil,
                 auditReason: String? = nil, flaggedBy: [String]? = nil, url: URL, thumbnail: URL? = nil) {
         self.id = id; self.mediaType = mediaType; self.fileName = fileName; self.title = title
         self.description = description; self.transcript = transcript; self.transcriptOriginal = transcriptOriginal
         self.transcriptLanguage = transcriptLanguage; self.songTitle = songTitle; self.songArtist = songArtist; self.dateUploaded = dateUploaded
-        self.likes = likes; self.auditReason = auditReason; self.flaggedBy = flaggedBy; self.url = url; self.thumbnail = thumbnail
+        self.likes = likes; self.hasCaptions = hasCaptions; self.hasSubtitles = hasSubtitles
+        self.auditReason = auditReason; self.flaggedBy = flaggedBy; self.url = url; self.thumbnail = thumbnail
     }
 }
 

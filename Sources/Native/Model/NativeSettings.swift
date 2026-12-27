@@ -17,8 +17,12 @@ public final class NativeSettings {
     /// Unmuted by default; kept for the session only, so every launch starts unmuted.
     public var isMuted: Bool
     public let useFixtures: Bool
+    public static let smartCaptionsKey = "tydbSmartCaptions"
+
     /// The feed pages itself: when a video ends, or after a while on an image. Off by default, remembered, as on the site.
     public var autoplay: Bool { didSet { UserDefaults.standard.set(autoplay, forKey: "tydbAutoplay") } }
+    /// Overlay native Apple-styled subtitles on videos without burned-in captions. Off by default, remembered locally.
+    public var smartCaptions: Bool { didSet { UserDefaults.standard.set(smartCaptions, forKey: Self.smartCaptionsKey) } }
 
     private init() {
         let d = UserDefaults.standard
@@ -29,6 +33,7 @@ public final class NativeSettings {
         }
         if let f = arg("-tydbFeed") { useNativeFeed = f != "web" } else { useNativeFeed = d.object(forKey: "tydbUseNativeFeed") as? Bool ?? true }
         autoplay = d.bool(forKey: "tydbAutoplay")
+        smartCaptions = d.bool(forKey: Self.smartCaptionsKey)
         isMuted = arg("-tydbMuted") == "1"   // unmuted by default
         useFixtures = arg("-tydbFixtures") == "1"
     }
