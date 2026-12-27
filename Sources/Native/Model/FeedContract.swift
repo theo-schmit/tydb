@@ -17,8 +17,6 @@ public final class ItemPlayback {
     public var isScrubbing = false
     /// Immersive mode: the page shows only the media, the player controls and the chrome's footer.
     public var isImmersive = false
-    public var currentTime: Double = 0
-    public var duration: Double = 0
     /// Where the media itself is drawn (aspect-fitted), in page coordinates. Captions that sit under the media follow it.
     public var mediaRect: CGRect = .zero
     public init(item: FeedItem) { self.item = item }

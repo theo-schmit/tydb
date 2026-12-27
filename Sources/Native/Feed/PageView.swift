@@ -143,7 +143,7 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         playback.isImmersive = on       // the chrome swaps its caption for the immersive footer
         let apply = { self.place() }
         controls.setImmersive(on)
-        if animated { UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) } else { apply() }
+        if animated { UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) } else { apply() }
     }
 }
 

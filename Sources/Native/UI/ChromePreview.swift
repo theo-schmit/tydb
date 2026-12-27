@@ -127,7 +127,7 @@ private final class PreviewController: UIViewController {
         a.save = { [log] in log.text = "save:\($0.id)" }
         a.openMenu = { [log] in log.menu = true }
 
-        playback.isActive = true; playback.isPlaying = true; playback.duration = 24; playback.currentTime = 9
+        playback.isActive = true; playback.isPlaying = true
         host(chrome.itemOverlay(item: item, playback: playback, actions: a), in: overlayBox, fill: true)
         host(chrome.header(state: state, actions: a), in: headerBox, fill: false)
 

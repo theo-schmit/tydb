@@ -43,9 +43,14 @@ enum Caption {
         return code.prefix(1).uppercased() + code.dropFirst()
     }
 
+    /// Captions already parsed: a caption is redrawn each time its page changes state. One bold font is in use.
+    nonisolated(unsafe) private static let parsed = { let c = NSCache<NSString, Parsed>(); c.countLimit = 200; return c }()
+    private final class Parsed: Sendable { let text: AttributedString; init(_ t: AttributedString) { text = t } }
+
     /// Inline markdown (the analysis bolds the nouns the joke turns on). `bold` restyles strong runs, for fonts
     /// SwiftUI cannot embolden by itself (Inter is registered as separate faces).
     static func markdown(_ text: String, bold: Font? = nil) -> AttributedString {
+        if bold != nil, let done = parsed.object(forKey: text as NSString) { return done.text }
         var s = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(text)
         s.link = nil     // the site renders links as plain words; a blue one here would steal the caption's tap
@@ -53,6 +58,7 @@ enum Caption {
             for run in s.runs where run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true {
                 s[run.range].font = bold
             }
+            parsed.setObject(Parsed(s), forKey: text as NSString)
         }
         return s
     }
@@ -133,14 +139,15 @@ public enum ChromeTarget {
     }
     final class Marker: UIView {}
     struct Representable: UIViewRepresentable {
+        let on: Bool
         func makeUIView(context: Context) -> Marker { let v = Marker(); v.isUserInteractionEnabled = false; return v }
-        func updateUIView(_ v: Marker, context: Context) {}
+        func updateUIView(_ v: Marker, context: Context) { v.isHidden = !on }
     }
 }
 
 extension View {
     /// Marks this view's bounds as a control for the passthrough host.
-    func chromeTarget() -> some View { background(ChromeTarget.Representable().accessibilityHidden(true)) }
+    func chromeTarget(_ on: Bool = true) -> some View { background(ChromeTarget.Representable(on: on).accessibilityHidden(true)) }
 
     /// A touch target larger than what is drawn; the layout does not change.
     func reach(_ e: EdgeInsets) -> some View {

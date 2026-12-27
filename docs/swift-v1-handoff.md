@@ -15,6 +15,8 @@
 - Player controls are hidden until used: pausing shows them and keeps them, resuming clears them after 0.5 s, a tap in the
   bottom 54 pt shows them for 1.2 s without pausing. Taps act on touch-up everywhere. In the outer thirds a second tap
   within 0.28 s takes the first one's pause back and skips 5 s, showing only "+5s" / "-5s".
+- Smoothness: `testTransitionsDoNotHitch` and `testSideSlidesAreAsSmoothAsVerticalOnes` print frame timings. Never ask an
+  AVPlayer for its time on the main thread unless the answer is on screen (`tick`): it can block for whole frames.
 - The "…" menu: Autoplay (off by default, remembered; next at the end of a video, or 5 s on an image), Grid View, Settings.
 - Tests: `tyDBTests` (unit + real-engine playback), `NativeFeelUITests` (this pass), `NativeAuditUITests` (every control),
   `NativeEngineUITests`, `NativeUIChromeTests`, `tyDBUITests` (web shell). `TEST_RUNNER_TYDB_LIVE=1` enables

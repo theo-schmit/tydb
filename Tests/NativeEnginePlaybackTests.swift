@@ -247,6 +247,8 @@ final class NativeEnginePlaybackTests: XCTestCase {
     func testSideSlidesOnlyMoveSideways() async throws {
         try await until("its lane", 3) { self.pager.store.neighbor(.right) != nil }
         let from = try XCTUnwrap(pager.page("fmain-0")), to = try XCTUnwrap(pager.page(try XCTUnwrap(pager.store.neighbor(.right)).id))
+        try await until("both pictures are in", 5) { from.media.naturalSize != nil && to.media.naturalSize != nil }
+        pager.view.layoutIfNeeded()
         let w = pager.view.bounds.width, frames = (from.media.frame, to.media.frame)
         XCTAssertEqual(frames.1.minY - frames.0.minY, FaithfulLayout.anchorLine, "laid out for its lane before it is seen")
         for dir in [PageDirection.right, .left] {
@@ -266,6 +268,7 @@ final class NativeEnginePlaybackTests: XCTestCase {
     /// The same slides both ways, timed frame by frame: what the main thread spends, and how evenly the page moves.
     func testSideSlidesAreAsSmoothAsVerticalOnes() async throws {
         try await until("its lane", 3) { self.pager.store.neighbor(.right) != nil }
+        pager.reportsDebug = false
         var report = [String: (median: Double, p95: Double, worst: Double)]()
         for (name, there, back) in [("vertical", PageDirection.down, PageDirection.up), ("horizontal", .right, .left)] {
             let gaps = Gaps(), link = CADisplayLink(target: gaps, selector: #selector(Gaps.tick))
@@ -286,6 +289,65 @@ final class NativeEnginePlaybackTests: XCTestCase {
             print("SMOOTH \(name): \(g.count) frames, median \(Int(g[g.count / 2])), p95 \(Int(g[g.count * 95 / 100])), worst \(Int(g.last!)) ms, over 25 ms: \(g.filter { $0 > 25 }.count)")
         }
         XCTAssertLessThan(try XCTUnwrap(report["horizontal"]).p95, try XCTUnwrap(report["vertical"]).p95 + 17, "no worse than a frame off")
+    }
+
+    /// The fixtures with captions as long as the real ones.
+    private struct WordySource: FeedSource {
+        let base = FixtureFeedSource()
+        private func wordy(_ i: FeedItem) -> FeedItem {
+            var i = i
+            i.transcript = String(repeating: "Many people have asked me to suggest **date haircuts**, so here is one. ", count: 8)
+            i.description = String(repeating: "This video features a man wearing a **top hat, monocle, and mustache** overlay. ", count: 6)
+            return i
+        }
+        func page(_ r: FeedPageRequest) async throws -> FeedPage { var p = try await base.page(r); p.items = p.items.map(wordy); return p }
+        func topics() async throws -> [Topic] { try await base.topics() }
+        func item(id: String) async throws -> FeedItem? { try await base.item(id: id).map(wordy) }
+        func flag(_ item: FeedItem, name: String?) async throws {}
+    }
+
+    /// Every change of mode, timed frame by frame with captions of real length: how much later than due the frames came.
+    func testTransitionsDoNotHitch() async throws {
+        pager = PagerViewController(source: WordySource(), chrome: ChromeFactory.make())
+        window.rootViewController = pager
+        try await until("feed loaded") { self.c.playingCount == 1 && self.pager.store.neighbor(.right) != nil }
+        try await flick(.down); try await Task.sleep(for: .seconds(1))
+        pager.reportsDebug = false
+        func fields(_ v: UIView) -> [UITextField] { v.subviews.flatMap { ($0 as? UITextField).map { [$0] } ?? fields($0) } }
+        let header = pager.view.subviews.last { $0 is PassthroughView }!
+        let field = try XCTUnwrap(fields(header).first)
+        field.becomeFirstResponder(); try await Task.sleep(for: .seconds(2)); field.resignFirstResponder()   // the system loads its keyboard once
+        try await Task.sleep(for: .seconds(1))
+        let steps: [(String, () -> Void)] = [
+            ("immersive on", { self.pager.setImmersive(true) }), ("immersive off", { self.pager.setImmersive(false) }),
+            ("grid on", { self.pager.setGrid(true) }), ("grid off", { self.pager.setGrid(false) }),
+            ("search open", { field.becomeFirstResponder() }), ("search close", { field.resignFirstResponder() }),
+            ("start open", { self.pager.actions.openStart() }), ("start leave", { self.pager.actions.leaveStart() }),
+            ("topic", { self.pager.actions.openSideLane() }), ("random", { self.pager.actions.goHome() }),
+        ]
+        for (name, act) in steps {
+            var first = 0.0, late = 0.0, worst = 0.0, call = 0.0
+            for _ in 0..<3 {
+                // Each step runs on its own; its opposite undoes it, unmeasured, before the next round.
+                let i = steps.firstIndex { $0.0 == name }!, undo = steps[i % 2 == 0 ? i + 1 : i - 1].1
+                if i % 2 == 1 { undo(); try await Task.sleep(for: .milliseconds(700)) }
+                let gaps = Gaps(), link = CADisplayLink(target: gaps, selector: #selector(Gaps.tick))
+                link.add(to: .main, forMode: .common)
+                try await Task.sleep(for: .milliseconds(60)); gaps.all = []
+                let t0 = CACurrentMediaTime()
+                act()
+                call += (CACurrentMediaTime() - t0) * 1000 / 3
+                try await Task.sleep(for: .milliseconds(500))
+                link.invalidate()
+                // The frame the tap itself is handled in, then the motion, where a late frame shows as a stutter.
+                first = max(first, gaps.all.prefix(2).max() ?? 0)
+                let motion = gaps.all.dropFirst(2)
+                late += motion.map { max(0, $0 - 17) }.reduce(0, +) / 3; worst = max(worst, motion.max() ?? 0)
+                if i % 2 == 0 { undo(); try await Task.sleep(for: .milliseconds(700)) }
+            }
+            print("HITCH \(name): call \(Int(call)) ms, first frame \(Int(first)) ms, then \(Int(late)) ms late in all, worst \(Int(worst)) ms")
+        }
+        XCTAssertEqual(c.maxPlayingObserved, 1)
     }
 
     /// Down, into the side lane and back, each before the last has arrived.

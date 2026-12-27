@@ -190,7 +190,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let near = Set(wanted.map(\.id))
         trail.removeAll { near.contains($0.item.id) }
         wanted += trail.map(\.item)
-        let ids = Set(wanted.map(\.id))
+        let ids = Set(wanted.map(\.id) + [FeedItem.start.id])      // the start screen, once made, stays ready
         for id in Array(pages.keys) where !ids.contains(id) { dropPage(id) }
         for item in wanted where pages[item.id] == nil { pages[item.id] = makePage(item) }
         coordinator.forgetPlaybacks(keeping: ids)
@@ -792,12 +792,13 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             view.insertSubview(h.view, belowSubview: headerContainer)
             h.didMove(toParent: self)
             grid = h
-            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { h.view.alpha = 1 }
+            h.view.layoutIfNeeded()     // the tiles are laid out before the fade, not during it
+            UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) { h.view.alpha = 1 }
         } else if let h = grid {
             grid = nil
             h.view.isUserInteractionEnabled = false
             coordinator.release(.grid)
-            UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { h.view.alpha = 0 } completion: { _ in
+            UIView.animate(withDuration: 0.15, delay: 0, options: .allowUserInteraction) { h.view.alpha = 0 } completion: { _ in
                 h.willMove(toParent: nil); h.view.removeFromSuperview(); h.removeFromParent()
             }
         }
@@ -832,7 +833,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             self.headerContainer.alpha = on || self.store.atStart ? 0 : 1
         }
         headerContainer.isUserInteractionEnabled = !on && !store.atStart
-        for page in pages.values { page.setImmersive(on, animated: true) }
+        for page in pages.values { page.setImmersive(on, animated: page.item.id == settled?.id) }
         updateDebug()
     }
 
@@ -847,8 +848,11 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     }
 
     private func tick(_ item: FeedItem) {
-        let t = coordinator.time(of: item)
-        pages[item.id]?.controls.update(current: t.current, duration: t.duration)
+        // Asking a player for its time can hold up the main thread for whole frames: only while the answer is shown.
+        if let controls = pages[item.id]?.controls, controls.isShown {
+            let t = coordinator.time(of: item)
+            controls.update(current: t.current, duration: t.duration)
+        }
         #if DEBUG
         if CACurrentMediaTime() - lastDebug > 0.1 { updateDebug() }
         #endif
@@ -861,10 +865,6 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             let active = page.item.id == coordinator.activeID
             page.controls.setPaused(active && coordinator.isPaused)
             if !active { page.controls.hide() }     // so it opens clean when it comes back
-            if page.item.isVideo {
-                let t = coordinator.time(of: page.item)
-                page.controls.update(current: t.current, duration: t.duration)
-            }
         }
         updateDebug()
     }
@@ -946,8 +946,14 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         ].joined(separator: " ")
     }
 
+    #if DEBUG
+    /// The label asks the player for its time: off while frames are being timed.
+    var reportsDebug = true
+    #endif
+
     private func updateDebug() {
         #if DEBUG
+        guard reportsDebug else { return }
         // Not every frame of a swipe: re-laying out text 120 times a second would be the dropped frame it reports.
         if axis != nil, CACurrentMediaTime() - lastDebug < 0.1 { return }
         lastDebug = CACurrentMediaTime()

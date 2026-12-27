@@ -53,12 +53,22 @@ struct SVGPath: Shape {
     let d: String
     var box: CGFloat = 16
 
+    /// Each icon is parsed once; drawing it only scales it.
+    nonisolated(unsafe) private static let parsed = NSCache<NSString, UIBezierPath>()
+
     func path(in rect: CGRect) -> Path {
         let k = min(rect.width, rect.height) / box
-        let ox = rect.midX - box * k / 2, oy = rect.midY - box * k / 2
+        let place = CGAffineTransform(translationX: rect.midX - box * k / 2, y: rect.midY - box * k / 2).scaledBy(x: k, y: k)
+        if let p = Self.parsed.object(forKey: d as NSString) { return Path(p.cgPath).applying(place) }
+        let p = parse()
+        Self.parsed.setObject(UIBezierPath(cgPath: p.cgPath), forKey: d as NSString)
+        return p.applying(place)
+    }
+
+    private func parse() -> Path {
         var p = Path()
         var nums: [CGFloat] = [], cmd: Character = "M", cur = CGPoint.zero
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * k, y: oy + y * k) }
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
         func flush() {
             var i = 0
             func take(_ n: Int) -> [CGFloat]? { guard i + n <= nums.count else { return nil }; defer { i += n }; return Array(nums[i..<i + n]) }
@@ -216,37 +226,37 @@ struct FaithfulHeader: View {
                 .accessibilityLabel(!searchFocused ? "Search" : query.isEmpty ? "Close search" : "Clear search").accessibilityIdentifier("chrome.search")
 
                 // Where the site has its auto-scroll and view switches: a small menu with both, at the same icon weight.
-                if !searchFocused {
-                    Menu {
-                        Toggle(isOn: Binding { settings.autoplay } set: { settings.autoplay = $0 }) {
-                            Label("Autoplay", systemImage: "play.square.stack")
-                        }
-                        Toggle(isOn: Binding { state.isGrid } set: { _ in actions.toggleGrid() }) {
-                            Label("Grid View", systemImage: "square.grid.2x2")
-                        }
-                        Divider()
-                        Button(action: actions.openMenu) {
-                            Label("Settings", systemImage: "gearshape")
-                            if queue.pendingCount > 0 { Text("\(queue.pendingCount) in the share queue") }
-                        }
-                    } label: {
-                        HStack(spacing: 2) {
-                            SiteGlyph(d: SiteIcon.more, box: 25, weight: 1.4, size: 25)
-                            if queue.pendingCount > 0 {
-                                Text("\(queue.pendingCount)").font(Inter.light(11)).monospacedDigit()
-                            }
-                        }
-                        .foregroundStyle(.white.opacity(0.3))
-                        .overlay(alignment: .topTrailing) {
-                            if queue.hasFailedItems { Circle().fill(.red).frame(width: 6, height: 6) }
-                        }
-                        .frame(minWidth: 25, minHeight: 30).padding(Self.reach(leading: 8, trailing: 10)).contentShape(Rectangle())
+                Menu {
+                    Toggle(isOn: Binding { settings.autoplay } set: { settings.autoplay = $0 }) {
+                        Label("Autoplay", systemImage: "play.square.stack")
                     }
-                    .chromeTarget().padding(Self.reach(leading: -8, trailing: -10, vertical: -FaithfulLayout.headerReach))     // a Menu takes touches only within its own frame
-                    .accessibilityLabel("tyDB Menu").accessibilityIdentifier("chrome.menu")
-                    .padding(.leading, 15)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    Toggle(isOn: Binding { state.isGrid } set: { _ in actions.toggleGrid() }) {
+                        Label("Grid View", systemImage: "square.grid.2x2")
+                    }
+                    Divider()
+                    Button(action: actions.openMenu) {
+                        Label("Settings", systemImage: "gearshape")
+                        if queue.pendingCount > 0 { Text("\(queue.pendingCount) in the share queue") }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        SiteGlyph(d: SiteIcon.more, box: 25, weight: 1.4, size: 25)
+                        if queue.pendingCount > 0 {
+                            Text("\(queue.pendingCount)").font(Inter.light(11)).monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(.white.opacity(0.3))
+                    .overlay(alignment: .topTrailing) {
+                        if queue.hasFailedItems { Circle().fill(.red).frame(width: 6, height: 6) }
+                    }
+                    .frame(minWidth: 25, minHeight: 30).padding(Self.reach(leading: 8, trailing: 10)).contentShape(Rectangle())
                 }
+                .chromeTarget(!searchFocused).padding(Self.reach(leading: -8, trailing: -10, vertical: -FaithfulLayout.headerReach))     // a Menu takes touches only within its own frame
+                .accessibilityLabel("tyDB Menu").accessibilityIdentifier("chrome.menu")
+                .padding(.leading, 15)
+                // Folded away while searching, not taken out: making a menu again is a dropped frame.
+                .frame(width: searchFocused ? 0 : nil, alignment: .trailing)
+                .opacity(searchFocused ? 0 : 1).allowsHitTesting(!searchFocused).accessibilityHidden(searchFocused)
             }
             .frame(height: 30)
 
@@ -259,7 +269,7 @@ struct FaithfulHeader: View {
         .frame(height: 2 * FaithfulLayout.headerReach + FaithfulLayout.headerRow + FaithfulLayout.anchorLine, alignment: .top)
         .onChange(of: searchFocused) { _, on in state.isSearching = on }
         .animation(.spring(duration: 0.2, bounce: 0), value: topicLit)
-        .animation(.spring(duration: 0.3, bounce: 0), value: searchFocused)
+        .animation(.spring(duration: 0.2, bounce: 0), value: searchFocused)
     }
 
     private static func reach(leading: CGFloat, trailing: CGFloat, vertical: CGFloat = FaithfulLayout.headerReach) -> EdgeInsets {
@@ -278,7 +288,6 @@ struct FaithfulHeader: View {
         Button { searchFocused = false; action() } label: {
             Text(word).font(Inter.semibold(14))
                 .foregroundStyle(lit ? Color.black : .white.opacity(0.5))
-                .blendMode(lit ? .hardLight : .normal)
                 .padding(.horizontal, 10).frame(height: 30)
                 .background {
                     if lit { RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.5)).matchedGeometryEffect(id: "thumb", in: thumb) }
@@ -365,7 +374,7 @@ struct FaithfulSplash: View {
     private func tag(_ label: String, icon: AnyView?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) { if let icon { icon }; Text(label).font(Inter.semibold(14)) }
-                .foregroundStyle(.white).opacity(0.5).blendMode(.hardLight)
+                .foregroundStyle(.white).opacity(0.5)
                 .padding(.horizontal, 16).frame(minWidth: 123, minHeight: 45)
                 .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.01)))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.3), lineWidth: 1))
@@ -399,20 +408,21 @@ struct FaithfulItemOverlay: View {
             let top = media.maxY + FaithfulLayout.gutter
             let height = max(0, geo.size.height - top)
             ZStack(alignment: .bottom) {
+                // The caption stays under the immersive footer, unseen: making it again would be a dropped frame.
+                band
+                    .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
+                    .position(x: geo.size.width / 2, y: top + height / 2)
+                    .opacity(playback.isImmersive ? 0 : 1).allowsHitTesting(!playback.isImmersive).accessibilityHidden(playback.isImmersive)
                 if playback.isImmersive {
                     footer.padding(.bottom, WindowInsets.current.bottom + PlayerControls.height)
                         .frame(maxHeight: .infinity, alignment: .bottom).transition(.opacity)
-                } else {
-                    band
-                        .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
-                        .position(x: geo.size.width / 2, y: top + height / 2).transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: playback.isImmersive)
+            .animation(.easeOut(duration: 0.15), value: playback.isImmersive)
         }
         .ignoresSafeArea()
         .opacity(playback.isScrubbing ? 0.4 : 1)
-        .animation(.easeOut(duration: 0.3), value: open)
+        .animation(.easeOut(duration: 0.2), value: open)
         .onChange(of: playback.isActive) { _, active in if !active { open = false } }
     }
 
@@ -469,9 +479,11 @@ struct FaithfulItemOverlay: View {
             LinearGradient(stops: [.init(color: .clear, location: 0.59), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
                 .opacity(open ? 0 : 1).allowsHitTesting(false)
         }
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.85), .init(color: .black.opacity(open ? 0 : 1), location: 1)],
-                             startPoint: .top, endPoint: .bottom))
-        .contentShape(Rectangle()).chromeTarget()
+        .overlay {      // open, only the last lines fade; the ground is black, so no mask is needed
+            LinearGradient(stops: [.init(color: .clear, location: 0.85), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                .opacity(open ? 1 : 0).allowsHitTesting(false)
+        }
+        .contentShape(Rectangle()).chromeTarget(!playback.isImmersive)
         .onTapGesture { open.toggle() }
         // Quiet, it cannot be scrolled back to its buttons.
         .onChange(of: open) { _, open in if !open { captionScroll.scrollTo(edge: .top) } }

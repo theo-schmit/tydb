@@ -37,7 +37,6 @@ final class PlaybackCoordinator {
     private var lastRecovery: CFTimeInterval = 0
     private var playbacks: [String: ItemPlayback] = [:]
     private var link: CADisplayLink?
-    private var lastPublished: CFTimeInterval = 0
     /// Called when slot ownership changes, so pages rebind their layers.
     var onAssignmentChange: () -> Void = {}
     /// Called every frame for the active video (progress bar), and on state changes.
@@ -325,14 +324,6 @@ final class PlaybackCoordinator {
         guard let item = activeItem else { return }
         onTick(item)
         recoverIfStopped(item)
-        // ItemPlayback is observed by SwiftUI chrome: publish at 10 Hz, not every frame.
-        let now = CACurrentMediaTime()
-        if now - lastPublished > 0.1, let p = playbacks[item.id] {
-            lastPublished = now
-            let t = time(of: item)
-            p.currentTime = t.current
-            p.duration = t.duration
-        }
     }
 }
 

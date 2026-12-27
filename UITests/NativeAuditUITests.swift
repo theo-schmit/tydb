@@ -107,7 +107,9 @@ final class NativeAuditUITests: NativeUITestCase {
         wait("a tag further along") { $0["active"] == "ftopicfamilyguy-0" && $0["playing"] == "1" }
         tap("chrome.topics")        // the tags are where they were left
         let far = find("chrome.tag.Family Guy").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        far.press(forDuration: 0.05, thenDragTo: far.withOffset(CGVector(dx: 260, dy: 0)))
+        for _ in 0..<3 where !onScreen("chrome.tag.Random") {     // how far the first drag coasted varies
+            far.press(forDuration: 0.05, thenDragTo: far.withOffset(CGVector(dx: 260, dy: 0)))
+        }
         tap("chrome.tag.Random")
         wait("Random tag") { $0["active"]!.hasPrefix("fmain-") && $0["playing"] == "1" && $0["anchor"] == "-" }
 
