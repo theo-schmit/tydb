@@ -45,11 +45,11 @@ final class ShareExtensionModel {
         return ShareQueue.shared.items.filter { ids.contains($0.id) }
     }
 
-    func handleInputItems(_ items: [NSExtensionItem]) async {
+    func handleInputItems(_ items: [NSExtensionItem], queue: ShareQueue = .shared) async {
         isWorking = true
         let providers = items.flatMap { $0.attachments ?? [] }
         for provider in providers {
-            if let item = await extractAndEnqueue(from: provider), !enqueuedIDs.contains(item.id) {   // link + text of one URL
+            for item in await extractAndEnqueue(from: provider, queue: queue) where !enqueuedIDs.contains(item.id) {   // link + text of one URL
                 enqueuedIDs.append(item.id)
             }
         }
@@ -59,55 +59,59 @@ final class ShareExtensionModel {
             return
         }
         for id in enqueuedIDs {
-            await ShareQueue.shared.processItem(id: id)
+            await queue.processItem(id: id)
         }
         isWorking = false
     }
 
-    private func extractAndEnqueue(from provider: NSItemProvider) async -> ShareItem? {
+    private func extractAndEnqueue(from provider: NSItemProvider, queue: ShareQueue) async -> [ShareItem] {
         // 1. Movie / video / audio files
         for type in [UTType.movie, UTType.video, UTType.audio, UTType.gif] {
             if provider.hasItemConformingToTypeIdentifier(type.identifier) {
-                if let item = await loadFileFromProvider(provider, typeIdentifier: type.identifier) {
-                    return item
+                if let item = await loadFileFromProvider(provider, typeIdentifier: type.identifier, queue: queue) {
+                    return [item]
                 }
             }
         }
         // 2. Image files or UIImage
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            if let item = await loadFileFromProvider(provider, typeIdentifier: UTType.image.identifier) {
-                return item
+            if let item = await loadFileFromProvider(provider, typeIdentifier: UTType.image.identifier, queue: queue) {
+                return [item]
             }
             if let raw = try? await provider.loadItem(forTypeIdentifier: UTType.image.identifier),
                let image = raw as? UIImage,
-               let data = image.jpegData(compressionQuality: 0.92) {
-                return try? ShareQueue.shared.enqueueData(data, fileName: "shared-image.jpg", mimeType: "image/jpeg")
+               let data = image.jpegData(compressionQuality: 0.92),
+               let item = try? queue.enqueueData(data, fileName: "shared-image.jpg", mimeType: "image/jpeg") {
+                return [item]
             }
         }
         // 3. File URLs
         if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
            let url = try? await provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? URL,
-           url.isFileURL {
-            return try? ShareQueue.shared.enqueueFile(at: url)
+           url.isFileURL,
+           let item = try? queue.enqueueFile(at: url) {
+            return [item]
         }
         // 4. Web URLs
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
            let url = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) as? URL {
             if url.isFileURL {
-                return try? ShareQueue.shared.enqueueFile(at: url)
+                return (try? queue.enqueueFile(at: url)).map { [$0] } ?? []
             }
-            return ShareQueue.shared.enqueueURL(url)
+            return [queue.enqueueURL(url)]
         }
-        // 5. Plain text containing a URL
+        // 5. Plain text containing one or more URLs
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-           let text = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String,
-           let url = Self.firstWebURL(in: text) {
-            return ShareQueue.shared.enqueueURL(url)
+           let text = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) as? String {
+            let urls = Self.webURLs(in: text)
+            if !urls.isEmpty {
+                return urls.map { queue.enqueueURL($0) }
+            }
         }
-        return nil
+        return []
     }
 
-    private func loadFileFromProvider(_ provider: NSItemProvider, typeIdentifier: String) async -> ShareItem? {
+    private func loadFileFromProvider(_ provider: NSItemProvider, typeIdentifier: String, queue: ShareQueue) async -> ShareItem? {
         await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 guard let url else {
@@ -121,7 +125,7 @@ final class ShareExtensionModel {
                     try FileManager.default.copyItem(at: url, to: tempCopy)
                     Task { @MainActor in
                         defer { try? FileManager.default.removeItem(at: tempCopy) }
-                        let item = try? ShareQueue.shared.enqueueFile(at: tempCopy, title: url.lastPathComponent)
+                        let item = try? queue.enqueueFile(at: tempCopy, title: url.lastPathComponent)
                         continuation.resume(returning: item)
                     }
                 } catch {
@@ -131,10 +135,12 @@ final class ShareExtensionModel {
         }
     }
 
+    static func webURLs(in text: String) -> [URL] {
+        ShareQueue.extractWebURLs(in: text)
+    }
+
     static func firstWebURL(in text: String) -> URL? {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        let matches = detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
-        return matches.compactMap(\.url).first { $0.scheme == "https" || $0.scheme == "http" }
+        webURLs(in: text).first
     }
 }
 

@@ -85,14 +85,15 @@ targets:
               NSExtensionActivationSupportsFileWithMaxCount: 10
               NSExtensionActivationSupportsImageWithMaxCount: 10
               NSExtensionActivationSupportsMovieWithMaxCount: 10
-              NSExtensionActivationSupportsWebURLWithMaxCount: 1
-              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 10
+              NSExtensionActivationSupportsWebPageWithMaxCount: 10
               NSExtensionActivationSupportsText: true
   tyDBTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - Tests
+      - ShareExtension/ShareViewController.swift
       - Sources/ShareQueue.swift
       - Sources/TyDBSite.swift
       - Sources/SharerName.swift
