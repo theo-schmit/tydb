@@ -73,7 +73,8 @@ struct MemeTimelineProvider: TimelineProvider {
         store: MemeWidgetStore,
         sharedStore: WidgetSharedStore = .shared,
         now: Date,
-        jitter: TimeInterval = .random(in: 5...60)
+        jitter: TimeInterval = .random(in: 5...60),
+        syncLiveActivity: @Sendable (CachedMeme) async -> Void = { await MemeLiveActivityManager.shared.sync(to: $0) }
     ) async -> Timeline<MemeWidgetEntry> {
         // Fast-path after a Reroll tap on a server without the shared widget: return a lightweight 4-entry timeline immediately from
         // already-cached JPEGs (zero network, only <= 4 images loaded) so SpringBoard swaps ASAP.
@@ -96,15 +97,23 @@ struct MemeTimelineProvider: TimelineProvider {
 
         let saved = store.sharedState
         if let saved, saved.isFresh(at: now) {
-            return sharedTimeline(saved, store: store, now: now, jitter: jitter)
+            let timeline = sharedTimeline(saved, store: store, now: now, jitter: jitter)
+            if let displayed = timeline.entries.first?.meme { await syncLiveActivity(displayed) }
+            return timeline
         }
         do {
             let state = try await store.fetchShared()
-            return sharedTimeline(state, store: store, now: now, jitter: jitter)
+            let timeline = sharedTimeline(state, store: store, now: now, jitter: jitter)
+            if let displayed = timeline.entries.first?.meme { await syncLiveActivity(displayed) }
+            return timeline
         } catch is SharedWidgetUnavailable {
             // The batch below, looking again in an hour whether the server has it by then.
         } catch {
-            if let saved { return sharedTimeline(saved, store: store, now: now, jitter: jitter, retrying: true) }
+            if let saved {
+                let timeline = sharedTimeline(saved, store: store, now: now, jitter: jitter, retrying: true)
+                if let displayed = timeline.entries.first?.meme { await syncLiveActivity(displayed) }
+                return timeline
+            }
             let cached = store.loadCachedMemes()
             if !cached.isEmpty {
                 return makeCyclingTimeline(memes: cached, store: store, now: now, reloadAfter: retryInterval)

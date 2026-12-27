@@ -70,8 +70,26 @@ final class SharedWidgetTests: XCTestCase {
         UserDefaults().removePersistentDomain(forName: suite)
     }
 
-    private func timeline(at now: Date = .now, jitter: TimeInterval = 30) async -> Timeline<MemeWidgetEntry> {
-        await MemeTimelineProvider.buildTimeline(store: store, sharedStore: shared, now: now, jitter: jitter)
+    private final class SyncRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _memes: [CachedMeme] = []
+        var ids: [String] { lock.withLock { _memes.map(\.id) } }
+        var memes: [CachedMeme] { lock.withLock { _memes } }
+        func record(_ meme: CachedMeme) { lock.withLock { _memes.append(meme) } }
+    }
+
+    private func timeline(
+        at now: Date = .now,
+        jitter: TimeInterval = 30,
+        sync: SyncRecorder? = nil
+    ) async -> Timeline<MemeWidgetEntry> {
+        await MemeTimelineProvider.buildTimeline(
+            store: store,
+            sharedStore: shared,
+            now: now,
+            jitter: jitter,
+            syncLiveActivity: { meme in sync?.record(meme) }
+        )
     }
     private func ids(_ t: Timeline<MemeWidgetEntry>) -> [String?] { t.entries.map { $0.meme?.id } }
     private func reload(_ t: Timeline<MemeWidgetEntry>, after now: Date) -> TimeInterval {
@@ -262,5 +280,60 @@ final class SharedWidgetTests: XCTestCase {
         let t = await timeline(at: now)
         XCTAssertEqual(ids(t), [nil])
         XCTAssertEqual(reload(t, after: now), 900, accuracy: 1)
+    }
+
+    // MARK: Live Activity sync with the widget
+
+    func testWidgetTimelineAndRerollSyncLiveActivityOnFetchRotationAndReroll() async {
+        let synced = SyncRecorder()
+
+        // Initial fetch syncs the Live Activity to m1 (image-only).
+        let t1 = await timeline(sync: synced)
+        XCTAssertEqual(t1.entries.first?.meme?.id, "m1")
+        XCTAssertEqual(synced.ids, ["m1"])
+        XCTAssertEqual(synced.memes.last?.mediaType, .image)
+
+        // Widget Reroll advances to m2 and syncs the Live Activity immediately.
+        await MemeWidgetReroll.reroll(
+            widgetStore: store,
+            sharedStore: shared,
+            syncLiveActivity: { synced.record($0) }
+        )
+        XCTAssertEqual(synced.ids, ["m1", "m2"])
+        // Let the background prefetch of m3's image finish before going offline.
+        try? await Task.sleep(for: .milliseconds(50))
+
+        // Offline Reroll changes nothing for widget or Live Activity.
+        server.mode = "offline"
+        await MemeWidgetReroll.reroll(
+            widgetStore: store,
+            sharedStore: shared,
+            syncLiveActivity: { synced.record($0) }
+        )
+        XCTAssertEqual(synced.ids, ["m1", "m2"])
+
+        // Offline across the hour: widget rolls over to next (m3) and syncs Live Activity to m3.
+        let afterHour = Date.now.addingTimeInterval(3605)
+        let t2 = await timeline(at: afterHour, sync: synced)
+        XCTAssertEqual(t2.entries.first?.meme?.id, "m3")
+        XCTAssertEqual(synced.ids, ["m1", "m2", "m3"])
+
+        // Back online after someone else rerolled to version 8: widget refresh syncs Live Activity to m8.
+        server.mode = "shared"
+        server.version = 8
+        let t3 = await timeline(at: .now.addingTimeInterval(60), sync: synced)
+        XCTAssertEqual(t3.entries.first?.meme?.id, "m8")
+        XCTAssertEqual(synced.ids, ["m1", "m2", "m3", "m8"])
+        XCTAssertTrue(synced.memes.allSatisfy { $0.mediaType == .image })
+    }
+
+    func testLiveActivityDisplayedVersionTracksCurrentAndNextMeme() async {
+        let manager = MemeLiveActivityManager(store: shared, widgetStore: store)
+        _ = await timeline()   // version 1: meme = m1, next = m2
+        XCTAssertEqual(manager.displayedSharedVersion(activeMemeId: "m1"), 1)
+        XCTAssertEqual(manager.displayedSharedVersion(activeMemeId: "m2"), 2)
+        // If active activity was somehow on an older meme, falls back to what the widget shows now.
+        XCTAssertEqual(manager.displayedSharedVersion(activeMemeId: "m0", now: .now), 1)
+        XCTAssertEqual(manager.displayedSharedVersion(activeMemeId: "m0", now: .now.addingTimeInterval(3605)), 2)
     }
 }

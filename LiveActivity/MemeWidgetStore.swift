@@ -59,17 +59,20 @@ public final class MemeWidgetStore: @unchecked Sendable {
 
     public init(
         cacheDirectory: URL? = nil,
-        userDefaults: UserDefaults = .standard,
+        userDefaults: UserDefaults? = nil,
         session: URLSession = TyDBSite.session   // keeps the reroll a POST through the domain swap
     ) {
         if let cacheDirectory {
             self.cacheDirectory = cacheDirectory
         } else {
-            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetSharedStore.appGroupID)
+                ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
             self.cacheDirectory = base.appendingPathComponent("widget-memes", isDirectory: true)
         }
         self.userDefaults = userDefaults
+            ?? UserDefaults(suiteName: WidgetSharedStore.appGroupID)
+            ?? .standard
         self.session = session
     }
 
@@ -321,7 +324,10 @@ public final class MemeWidgetStore: @unchecked Sendable {
         let aspect = cgImage.height > 0 ? Double(cgImage.width) / Double(cgImage.height) : 1.0
         let uiImage = UIImage(cgImage: cgImage)
         guard let jpegData = uiImage.jpegData(compressionQuality: Self.jpegQuality),
-              (try? jpegData.write(to: imageURL(for: item.id), options: .atomic)) != nil else { return nil }
+              (try? jpegData.write(
+                to: imageURL(for: item.id),
+                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+              )) != nil else { return nil }
         return aspect
     }
 

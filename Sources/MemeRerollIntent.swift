@@ -42,10 +42,12 @@ public enum MemeWidgetReroll {
 
     public static func reroll(
         widgetStore: MemeWidgetStore = .shared,
-        sharedStore: WidgetSharedStore = .shared
+        sharedStore: WidgetSharedStore = .shared,
+        syncLiveActivity: @Sendable (CachedMeme) async -> Void = { await MemeLiveActivityManager.shared.sync(to: $0) }
     ) async {
         do {
-            _ = try await widgetStore.rerollShared()
+            let state = try await widgetStore.rerollShared()
+            await syncLiveActivity(state.meme)
             WidgetCenter.shared.reloadTimelines(ofKind: kind)
             return
         } catch is SharedWidgetUnavailable {
@@ -54,6 +56,7 @@ public enum MemeWidgetReroll {
         }
 
         if let advanced = widgetStore.advanceRerollFromCache() {
+            await syncLiveActivity(advanced.next)
             WidgetCenter.shared.reloadTimelines(ofKind: kind)
 
             // Refill cache asynchronously without blocking the tap path or timeline swap.

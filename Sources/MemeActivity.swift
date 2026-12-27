@@ -145,7 +145,17 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         let picked: PickedMeme
         var isShared = true
         do {
-            picked = try prepare(await widgetStore.fetchShared().meme)
+            let sharedMeme: CachedMeme
+            if let saved = widgetStore.sharedState,
+               saved.isFresh(at: .now),
+               widgetStore.hasCachedImage(for: saved.shown(at: .now).meme.id) {
+                sharedMeme = saved.shown(at: .now).meme
+            } else {
+                let fetched = try await widgetStore.fetchShared()
+                sharedMeme = fetched.shown(at: .now).meme
+                WidgetCenter.shared.reloadTimelines(ofKind: MemeWidgetReroll.kind)
+            }
+            picked = try prepare(sharedMeme)
         } catch is SharedWidgetUnavailable {
             picked = try await pickAndDownloadMeme(excluding: nil)
             isShared = false
@@ -195,7 +205,9 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         guard store.memeLiveActivityEnabled, areActivitiesEnabled else { return }
         guard Activity<MemeActivityAttributes>.activities.isEmpty || migrated else {
             // Still running: catch up with the meme everyone sees now.
-            if let state = try? await widgetStore.fetchShared() { await show(state.meme) }
+            if let state = try? await widgetStore.fetchShared() {
+                await sync(to: state.shown(at: .now).meme)
+            }
             return
         }
         _ = try? await start()
@@ -203,7 +215,8 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
 
     /// The Live Activity's version of a shared meme, cut from the image the widget store has on disk.
     private func prepare(_ meme: CachedMeme) throws -> PickedMeme {
-        guard let data = try? Data(contentsOf: widgetStore.imageURL(for: meme.id)),
+        guard meme.mediaType == .image,
+              let data = try? Data(contentsOf: widgetStore.imageURL(for: meme.id)),
               let lock = WidgetSharedStore.downsampleForLiveActivity(data: data, surface: .lockScreen),
               let island = WidgetSharedStore.downsampleForLiveActivity(data: data, surface: .expandedIsland) else {
             throw URLError(.cannotDecodeContentData)
@@ -212,8 +225,10 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         return PickedMeme(meme: meme, imageVersion: version, lockJPEG: lock.jpeg)
     }
 
-    /// Puts a shared meme on every running Meme Live Activity that shows another one.
-    private func show(_ meme: CachedMeme) async {
+    /// Puts the widget's current shared meme on every running Meme Live Activity that shows another one.
+    /// Strictly image-only; no-op when no activity is running or it already displays this meme.
+    public func sync(to meme: CachedMeme) async {
+        guard meme.mediaType == .image else { return }
         let stale = Activity<MemeActivityAttributes>.activities.filter { $0.content.state.memeId != meme.id }
         guard !stale.isEmpty, let picked = try? prepare(meme) else { return }
         store.liveActivityMeme = meme
@@ -229,6 +244,19 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         }
     }
 
+    /// The version currently displayed on the running Live Activity, so a reroll catches up if behind
+    /// rather than skipping an unseen meme.
+    func displayedSharedVersion(
+        activeMemeId: String? = Activity<MemeActivityAttributes>.activities.first?.content.state.memeId,
+        now: Date = .now
+    ) -> Int? {
+        guard let saved = widgetStore.sharedState else { return nil }
+        let shownId = activeMemeId ?? store.liveActivityMeme?.id
+        if let shownId, shownId == saved.next?.id { return saved.version + 1 }
+        if let shownId, shownId == saved.meme.id { return saved.version }
+        return saved.shown(at: now).version
+    }
+
     /// Asks for a new meme for everyone and shows it here and on the widgets; offline nothing changes.
     /// On a server without the shared widget, swaps to another meme on this phone only:
     /// uses the versioned prefetch cache first and refills from `/api/widget?count=12` when `<= 2`
@@ -236,9 +264,8 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     public func reroll() async {
         _ = migrateIfNeeded()
         do {
-            // The activity does not switch on the hour by itself, so what it shows is the stored version.
-            let state = try await widgetStore.rerollShared(seen: widgetStore.sharedState?.version)
-            await show(state.meme)
+            let state = try await widgetStore.rerollShared(seen: displayedSharedVersion())
+            await sync(to: state.meme)
             WidgetCenter.shared.reloadTimelines(ofKind: MemeWidgetReroll.kind)
             return
         } catch is SharedWidgetUnavailable {

@@ -258,7 +258,7 @@ struct MenuSheet: View {
             Text("Lock Screen")
         } footer: {
             if activitiesAuthorized {
-                Text("Shows the same meme as the widget on your Lock Screen and Dynamic Island. Everyone gets the same meme, a new one every hour, and Reroll changes it for everyone. The Lock Screen catches up when you open tyDB or tap Reroll.")
+                Text("Shows the same meme as the widget on your Lock Screen and Dynamic Island. Everyone gets the same meme, a new one every hour, and Reroll changes it for everyone.")
             }
         }
     }
