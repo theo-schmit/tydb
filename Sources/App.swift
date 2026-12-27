@@ -75,7 +75,12 @@ struct tyDBApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
+                #if DEBUG
+                if ChromePreview.isOn { ChromePreview() }
+                else if NativeSettings.shared.useNativeFeed { NativeRoot() } else { WebScreen() }
+                #else
                 if NativeSettings.shared.useNativeFeed { NativeRoot() } else { WebScreen() }
+                #endif
             }
                 .ignoresSafeArea()          // the site pads itself with env(safe-area-inset-*)
                 .preferredColorScheme(.dark)

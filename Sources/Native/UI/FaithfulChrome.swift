@@ -353,12 +353,12 @@ struct FaithfulItemOverlay: View {
         GeometryReader { geo in
             let insets = WindowInsets.current
             let media = FaithfulLayout.mediaRect(in: geo.size, safeTop: insets.top, safeBottom: insets.bottom,
-                                                 anchored: context.header?.anchor != nil)
+                                                 anchored: context.header?.anchor != nil, aspect: MediaAspects.shared[item.id])
             let top = media.maxY + FaithfulLayout.gutter
+            let height = max(0, geo.size.height - top - FaithfulLayout.controlsHeight(safeBottom: insets.bottom))
             band
-                .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: max(0, geo.size.height - top))
-                .background(Color.black)
-                .position(x: geo.size.width / 2, y: top + max(0, geo.size.height - top) / 2)
+                .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
+                .position(x: geo.size.width / 2, y: top + height / 2)
         }
         .ignoresSafeArea()
         .opacity(playback.isScrubbing ? 0.4 : 1)

@@ -69,26 +69,50 @@ enum ChromeClipboard {
     @MainActor static func copyLink(_ item: FeedItem) { UIPasteboard.general.url = item.pageURL }
 }
 
-/// The site's phone layout: the media in a capped box under the header, the metadata in the band below.
-/// The engine can place media with `mediaRect` so the faithful caption lands right under it.
-public enum FaithfulLayout {
-    /// feed-client.tsx MEDIA_CAP (55.3% of the viewport) and META_MIN (210pt kept for the text).
-    public static let mediaCap = 0.553, metaMin = 210.0, gutter = 10.0, headerRow = 30.0, topGap = 5.0
-    /// The topic line under the header row while a feed follows an anchor (10pt gap + 20pt line).
-    public static let anchorLine = 30.0
+/// Media aspect ratios (width / height) by item id. `FeedItem` carries no dimensions, so whoever draws the media
+/// reports them once known (poster size or the player's presentation size); the faithful caption then sits right under
+/// the picture, as on the site. Unknown = the full box.
+@MainActor @Observable
+public final class MediaAspects {
+    public static let shared = MediaAspects()
+    private var byID: [String: CGFloat] = [:]
+    public subscript(id: String) -> CGFloat? {
+        get { byID[id] }
+        set { if byID[id] != newValue { byID[id] = newValue } }
+    }
+    /// Convenience for a natural size; ignores empty ones.
+    public func report(_ size: CGSize, for id: String) {
+        if size.width > 0, size.height > 0 { self[id] = size.width / size.height }
+    }
+}
 
-    /// ponytail: a fixed box, not hugging the item's aspect (FeedItem has no dimensions); media is aspect-fit in it.
-    public static func mediaRect(in size: CGSize, safeTop: CGFloat, safeBottom: CGFloat, anchored: Bool) -> CGRect {
-        let top = safeTop + topGap + headerRow + (anchored ? anchorLine : 0) + gutter
-        let height = max(120, min(size.height * mediaCap, size.height - top - safeBottom - metaMin - gutter))
-        return CGRect(x: gutter, y: top, width: size.width - 2 * gutter, height: height)
+/// The site's phone layout: the media hugging its own shape in a capped box under the header, the metadata below it.
+/// The engine places media with `mediaRect` (faithful style, not immersive) so the caption lands right under it.
+public enum FaithfulLayout {
+    public static let gutter: CGFloat = 10, headerRow: CGFloat = 30, topGap: CGFloat = 5, cornerRadius: CGFloat = 17.385
+    /// feed-client.tsx: the media starts 42pt under the header's top gap, 30pt lower with the topic line showing.
+    static let mediaTop: CGFloat = 47, anchorLine: CGFloat = 30
+    /// feed-client.tsx META_MIN: kept for the text whatever the media's shape.
+    static let metaMin: CGFloat = 210
+    /// The engine's player controls row above the safe area. The site has no such row; the media gives up the room.
+    public static func controlsHeight(safeBottom: CGFloat) -> CGFloat { max(safeBottom, 8) + 36 }
+
+    public static func mediaRect(in size: CGSize, safeTop: CGFloat, safeBottom: CGFloat, anchored: Bool, aspect: CGFloat? = nil) -> CGRect {
+        let top = safeTop + mediaTop + (anchored ? anchorLine : 0)
+        // --media-cap: 55.3svh + 71px - 5px.
+        let cap = max(120, min(size.height * 0.553 + 66, size.height - top - controlsHeight(safeBottom: safeBottom) - metaMin))
+        let full = size.width - 2 * gutter
+        guard let aspect, aspect > 0 else { return CGRect(x: gutter, y: top, width: full, height: cap) }
+        let width = min(full, cap * aspect)
+        return CGRect(x: (size.width - width) / 2, y: top, width: width, height: width / aspect)
     }
 }
 
 /// The key window's safe area, for overlays the engine may lay out edge to edge.
 @MainActor enum WindowInsets {
     static var current: UIEdgeInsets {
-        (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow?.safeAreaInsets) ?? .zero
+        (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            .flatMap { $0.keyWindow ?? $0.windows.first }?.safeAreaInsets) ?? .zero
     }
 }
 
