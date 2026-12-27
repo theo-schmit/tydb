@@ -1,4 +1,4 @@
-# Swift v1 handoff (2026-12-27, after the "feel" pass)
+# Swift v1 handoff (2026-12-27, after review mode, zoom and likes)
 
 - Branch `feat/swift-v1`. Theo approved this build for the internal group and External Friends (Dec 27). Later builds:
   internal, unless Theo says otherwise. Never merge to `main` (it autopublishes the web shell) without Theo.
@@ -17,8 +17,17 @@
   within 0.28 s takes the first one's pause back and skips 5 s, showing only "+5s" / "-5s".
 - Smoothness: `testTransitionsDoNotHitch` and `testSideSlidesAreAsSmoothAsVerticalOnes` print frame timings. Never ask an
   AVPlayer for its time on the main thread unless the answer is on screen (`tick`): it can block for whole frames.
+- Review mode (the site's /review): hold "random", "topic", the lane title or the start screen's wordmark for 2 s. It is a
+  second `FeedStore` on `ReviewSource`; the main one waits untouched and comes back on "exit". `actions.vote` is only set
+  there, and the chrome shows keep / delete exactly when it is. `ReviewSource` refuses any page the server does not itself
+  call `review`, so an older server can never put a delete button on ordinary memes. Autoplay there moves on votes only.
+- Zoom, immersive only: `PageView` changes nothing but the media's transform (`Zoom` in PagerMath.swift, the web's
+  lib/pinch-zoom.ts has the same limits). While zoomed the pager's pan does not begin. Layout uses `mediaFrame`, never
+  `media.frame`, which means nothing under a transform.
+- Likes: `LikeStore` keeps the ids in UserDefaults (`tydbLikedIDs`); the server only counts. No `likes` in the feed's
+  answer means no heart, and Top comes from `/api/topics`, so both appear by themselves once the site has them.
 - The "…" menu: Autoplay (off by default, remembered; next at the end of a video, or 5 s on an image), Grid View, Settings.
-- Tests: `tyDBTests` (unit + real-engine playback), `NativeFeelUITests` (this pass), `NativeAuditUITests` (every control),
+- Tests: `tyDBTests` (unit + real-engine playback), `NativeFeelUITests`, `NativeReviewZoomUITests` (review, zoom, likes), `NativeAuditUITests` (every control),
   `NativeEngineUITests`, `NativeUIChromeTests`, `tyDBUITests` (web shell). `TEST_RUNNER_TYDB_LIVE=1` enables
   `testLiveFeed`: read-only on the server, saves one item to the simulator's Photos.
 - If simulator videos say `playing=1` while `t` stays 0.00, or the app freezes for seconds at a time, check the Mac first:
