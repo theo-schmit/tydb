@@ -45,6 +45,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         NSSupportsLiveActivities: true
+        CADisableMinimumFrameDurationOnPhone: true
         NSPhotoLibraryAddUsageDescription: "tyDB saves the memes you download to your Photos library."
   tyDBLive:
     type: app-extension

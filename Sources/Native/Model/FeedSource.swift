@@ -6,11 +6,16 @@ import Foundation
 public protocol FeedSource: Sendable {
     func page(_ request: FeedPageRequest) async throws -> FeedPage
     func topics() async throws -> [Topic]
+    /// One item by id (a `/v/<id>` link); nil when it no longer exists.
+    func item(id: String) async throws -> FeedItem?
+    /// Flag for review, with the saved sharer name when there is one.
+    func flag(_ item: FeedItem, name: String?) async throws
 }
 
-/// The live site. `/api/feed` (POST FeedPageRequest → FeedPage) and `/api/topics` (GET → [Topic]) are on the
-/// website branch `estudio/native-feed-api`, NOT deployed yet; until they are, topic/search anchors fall back to
-/// `/api/search?q=` (deployed, used by the Discord bot) and the random feed is unavailable.
+/// The live site. `/api/feed`, `/api/feed/:id`, `/api/topics` and `/api/flag` are on the website branch
+/// `estudio/native-feed-api`, NOT deployed yet. Until they are, every feed falls back to `/api/search?q=`
+/// (deployed, used by the Discord bot); links and flags fail visibly.
+/// ponytail: delete `searchFallback` and `fallbackTopics` once the branch is deployed.
 public struct LiveFeedSource: FeedSource {
     public var base: URL = TyDBSite.origin
     public var session: URLSession = TyDBSite.session
@@ -23,8 +28,14 @@ public struct LiveFeedSource: FeedSource {
         r.setValue("tyDB-iOS/2", forHTTPHeaderField: "User-Agent")
         r.httpBody = try JSONEncoder().encode(request)
         let (data, resp) = try await session.data(for: r)
-        if (resp as? HTTPURLResponse)?.statusCode == 404, let anchor = request.anchor, anchor.kind != .video {
-            return try await searchFallback(anchor.label, seen: Set(request.seen))
+        if (resp as? HTTPURLResponse)?.statusCode == 404 {
+            // No anchor: walk the stand-in topics, a different one per page and per launch.
+            let words = Self.fallbackTopics
+            let start = request.seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff }
+            let q = request.anchor?.label ?? words[(start + request.seen.count / 12) % words.count].label
+            var page = try await searchFallback(q, seen: Set(request.seen))
+            if request.anchor == nil { page.items = Array(page.items.shuffled().prefix(12)); page.end = false }
+            return page
         }
         try Self.check(resp)
         return try Self.decoder.decode(FeedPage.self, from: data)
@@ -32,9 +43,30 @@ public struct LiveFeedSource: FeedSource {
 
     public func topics() async throws -> [Topic] {
         let (data, resp) = try await session.data(from: URL(string: "/api/topics", relativeTo: base)!.absoluteURL)
+        if (resp as? HTTPURLResponse)?.statusCode == 404 { return Self.fallbackTopics }
         try Self.check(resp)
         return try Self.decoder.decode([Topic].self, from: data)
     }
+
+    public func item(id: String) async throws -> FeedItem? {
+        guard !id.isEmpty, id.allSatisfy(\.isNumber) else { return nil }
+        let (data, resp) = try await session.data(from: URL(string: "/api/feed/\(id)", relativeTo: base)!.absoluteURL)
+        if (resp as? HTTPURLResponse)?.statusCode == 404 { return nil }
+        try Self.check(resp)
+        return try Self.decoder.decode(FeedItem.self, from: data)
+    }
+
+    public func flag(_ item: FeedItem, name: String?) async throws {
+        var r = URLRequest(url: URL(string: "/api/flag", relativeTo: base)!.absoluteURL, timeoutInterval: 12)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONEncoder().encode(["id": item.id, "name": name].compactMapValues { $0 })
+        let (_, resp) = try await session.data(for: r)
+        try Self.check(resp)
+    }
+
+    static let fallbackTopics = ["Cats", "Family Guy", "Spongebob", "Minecraft", "Anime", "Dogs", "Gaming", "Music"]
+        .map { Topic(id: $0.lowercased(), label: $0) }
 
     /// `/api/search` returns `{ results: [site FeedItem] }` without media URLs; build them like lib/media-url.ts.
     private func searchFallback(_ q: String, seen: Set<String>) async throws -> FeedPage {
