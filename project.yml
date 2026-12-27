@@ -18,6 +18,10 @@ targets:
       - path: Sources
       - Resources
       - LiveActivity/MemeWidgetStore.swift
+      - path: Fixtures
+        buildPhase: resources
+        excludes:
+          - "*.sh"
     dependencies:
       - target: tyDBShare
       - target: tyDBLive
@@ -25,6 +29,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.theoschmit.estudio.tydb
         TARGETED_DEVICE_FAMILY: "1"
+        # Swift v1 test media ship in Debug only.
+        "EXCLUDED_SOURCE_FILE_NAMES[config=Release]": "fixture-*"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
         "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Config/App-Simulator.entitlements

@@ -1,0 +1,75 @@
+import Foundation
+
+// SHARED CONTRACT (owned by the head). Engine and UI workers read these types; change them only through the head.
+
+/// One meme in the feed, as `/api/feed` returns it (the site's `FeedItem` plus absolute media + poster URLs).
+public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var mediaType: MediaType
+    public var fileName: String
+    public var title: String?
+    public var description: String?
+    public var transcript: String?
+    public var transcriptOriginal: String?
+    public var transcriptLanguage: String?
+    public var songTitle: String?
+    public var songArtist: String?
+    /// Absolute media URL (CDN) and poster/thumbnail URL. Fixtures use file:// URLs.
+    public var url: URL
+    public var thumbnail: URL?
+
+    public enum MediaType: String, Codable, Sendable { case image, video }
+    public var isVideo: Bool { mediaType == .video }
+    /// The site's page for this meme (share links, universal links).
+    public var pageURL: URL { TyDBSite.url("/v/\(id)") }
+
+    public init(id: String, mediaType: MediaType, fileName: String, title: String? = nil, description: String? = nil,
+                transcript: String? = nil, transcriptOriginal: String? = nil, transcriptLanguage: String? = nil,
+                songTitle: String? = nil, songArtist: String? = nil, url: URL, thumbnail: URL? = nil) {
+        self.id = id; self.mediaType = mediaType; self.fileName = fileName; self.title = title
+        self.description = description; self.transcript = transcript; self.transcriptOriginal = transcriptOriginal
+        self.transcriptLanguage = transcriptLanguage; self.songTitle = songTitle; self.songArtist = songArtist
+        self.url = url; self.thumbnail = thumbnail
+    }
+}
+
+/// What a feed is anchored to, mirroring the site's `FeedAnchor` (lib/feed-anchor.ts).
+/// Vertical swipes walk the current anchor's feed; a horizontal swipe opens the side lane
+/// (`.video(id)` = related to the current item, or the next topic).
+public struct FeedAnchor: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable { case video, topic, search }
+    public var kind: Kind
+    public var key: String
+    public var label: String
+    public init(kind: Kind, key: String, label: String) { self.kind = kind; self.key = key; self.label = label }
+    public static func related(to item: FeedItem) -> FeedAnchor { .init(kind: .video, key: item.id, label: item.title ?? item.id) }
+}
+
+/// The site's `FeedPage`.
+public struct FeedPage: Codable, Sendable {
+    public var items: [FeedItem]
+    public var anchorSpent: Bool
+    public var end: Bool
+    public var from: String?
+    public init(items: [FeedItem], anchorSpent: Bool = true, end: Bool = false, from: String? = nil) {
+        self.items = items; self.anchorSpent = anchorSpent; self.end = end; self.from = from
+    }
+}
+
+/// A topic pill (`getTopics`): `{ id, label }`.
+public struct Topic: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public init(id: String, label: String) { self.id = id; self.label = label }
+}
+
+public struct FeedPageRequest: Codable, Sendable {
+    public var anchor: FeedAnchor?
+    public var seed: String
+    public var seen: [String]
+    public var anchorSpent: Bool
+    public var from: String?
+    public init(anchor: FeedAnchor?, seed: String, seen: [String], anchorSpent: Bool = false, from: String? = nil) {
+        self.anchor = anchor; self.seed = seed; self.seen = seen; self.anchorSpent = anchorSpent; self.from = from
+    }
+}

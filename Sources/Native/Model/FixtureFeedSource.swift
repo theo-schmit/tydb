@@ -1,0 +1,41 @@
+import Foundation
+
+// SHARED CONTRACT (owned by the head). Deterministic offline feed for tests and screenshots (`-tydbFixtures 1`).
+// Media are the bundled Fixtures/ files (Debug builds only): 8 videos (counter pattern, a white flash + 1 kHz beep
+// in the first 0.1 s of every second for A/V sync checks, 9:16 / 16:9 / 1:1 / 4:5) and 2 images.
+
+public struct FixtureFeedSource: FeedSource {
+    public static let videoNames = (1...8).map { "fixture-v\($0)" }
+    public static let imageNames = ["fixture-img-pink", "fixture-img-yellow"]
+    public var pageSize = 6
+    /// Artificial network delay per page, to exercise loading paths.
+    public var delay: Duration = .zero
+    public init() {}
+
+    /// Item n of an endless sequence; every 5th item is an image. Ids are stable: "f<lane>-<n>".
+    public static func item(_ n: Int, lane: String = "main") -> FeedItem? {
+        let isImage = n % 5 == 4
+        let name = isImage ? imageNames[(n / 5) % imageNames.count] : videoNames[n % videoNames.count]
+        guard let url = Bundle.main.url(forResource: name, withExtension: isImage ? "jpg" : "mp4") else { return nil }
+        return FeedItem(id: "f\(lane)-\(n)", mediaType: isImage ? .image : .video, fileName: url.lastPathComponent,
+                        title: "Fixture \(lane) #\(n)", description: "Test item \(n) in the \(lane) lane (\(name)).",
+                        url: url, thumbnail: nil)
+    }
+
+    public func page(_ request: FeedPageRequest) async throws -> FeedPage {
+        if delay > .zero { try await Task.sleep(for: delay) }
+        let lane = request.anchor.map { "\($0.kind.rawValue)\($0.key)".filter { $0.isLetter || $0.isNumber } } ?? "main"
+        let seen = Set(request.seen)
+        var items: [FeedItem] = []
+        var n = 0
+        while items.count < pageSize, n < 10_000 {
+            if let item = Self.item(n, lane: lane), !seen.contains(item.id) { items.append(item) }
+            n += 1
+        }
+        return FeedPage(items: items, anchorSpent: true, end: false, from: items.last?.id)
+    }
+
+    public func topics() async throws -> [Topic] {
+        ["Latest", "Cats", "Family Guy", "Spongebob", "Minecraft", "Anime"].map { Topic(id: $0.lowercased().replacingOccurrences(of: " ", with: "-"), label: $0) }
+    }
+}
