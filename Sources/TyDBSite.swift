@@ -25,6 +25,22 @@ public enum TyDBSite {
 
     public static func url(_ path: String) -> URL { URL(string: path, relativeTo: origin)!.absoluteURL }
 
+    /// Appends `?from=widget` to a meme URL (preserving other query items without duplicating `from`).
+    public static func widgetMemeURL(from rawURL: String?, fallbackID: String) -> URL {
+        let base = rawURL.flatMap(URL.init(string:)) ?? url("/v/\(fallbackID)")
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: true) else { return base }
+        var items = (components.queryItems ?? []).filter { $0.name != "from" }
+        items.append(URLQueryItem(name: "from", value: "widget"))
+        components.queryItems = items
+        return components.url ?? base
+    }
+
+    /// True when a `/v/<id>` link was opened from the Home Screen widget or synced Live Activity.
+    public static func isWidgetDeepLink(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return false }
+        return components.queryItems?.contains(where: { $0.name == "from" && $0.value == "widget" }) == true
+    }
+
     /// URLSession follows a 301/302 by turning a POST into a GET with no body. When the redirect stays
     /// between tyDB's own hosts (the domain swap), this session keeps the method, body and headers.
     public static let session = URLSession(configuration: .default, delegate: KeepMethodOnOwnRedirect(), delegateQueue: nil)

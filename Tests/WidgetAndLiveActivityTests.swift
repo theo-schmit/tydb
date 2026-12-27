@@ -254,34 +254,46 @@ final class WidgetAndLiveActivityTests: XCTestCase {
 
     // MARK: - Widget & Live Activity Layout Math Tests
 
-    func testMediumLayoutModeSelectionAndCropLoss() {
-        XCTAssertEqual(MediumLayoutMode.choose(memeAspect: 9.0 / 16.0), .sideBySide)
-        XCTAssertEqual(MediumLayoutMode.choose(memeAspect: 1.0), .sideBySide)
-        XCTAssertEqual(MediumLayoutMode.choose(memeAspect: 4.0 / 3.0), .sideBySide)
-        XCTAssertEqual(MediumLayoutMode.choose(memeAspect: 16.0 / 9.0), .bottomStrip)
-        XCTAssertEqual(MediumLayoutMode.choose(memeAspect: 21.0 / 9.0), .bottomStrip)
-
+    func testWidgetFramingCropLossAndTitleToggle() {
         // Crop loss invariant for images (<= 0.01)
         XCTAssertTrue(Framing.fills(1.0, in: 1.0, .image))
         XCTAssertFalse(Framing.fills(1.0, in: 1.05, .image))
         XCTAssertFalse(Framing.fills(16.0 / 9.0, in: 1.0, .image))
+
+        // ContentState backward-compatible showTitle default & explicit false
+        let legacyState = MemeActivityAttributes.ContentState(
+            memeId: "1", title: "Hello", mediaType: "image",
+            url: "https://memes.marcomiralles.com/v/1", imageVersion: 1
+        )
+        XCTAssertTrue(legacyState.effectiveShowTitle)
+
+        let hiddenState = MemeActivityAttributes.ContentState(
+            memeId: "1", title: "Hello", mediaType: "image",
+            url: "https://memes.marcomiralles.com/v/1", imageVersion: 1, showTitle: false
+        )
+        XCTAssertFalse(hiddenState.effectiveShowTitle)
     }
 
-    func testLiveActivityLeftMediaLayoutGeometry() {
-        // Lock Screen: 370 x 160, minRightWidth = 112 -> maxMediaWidth = 258
-        let tall = LiveActivityMediaLayout.mediaSize(imageAspect: 9.0 / 16.0, totalWidth: 370, totalHeight: 160, minRightWidth: 112)
+    func testLiveActivityMediaLayoutGeometry() {
+        // Full image-only Lock Screen: 370 x 160
+        let tall = LiveActivityMediaLayout.mediaSize(imageAspect: 9.0 / 16.0, totalWidth: 370, availableHeight: 160)
         XCTAssertEqual(tall.height, 160, accuracy: 0.1)
         XCTAssertEqual(tall.width, 90, accuracy: 0.5)
 
-        let square = LiveActivityMediaLayout.mediaSize(imageAspect: 1.0, totalWidth: 370, totalHeight: 160, minRightWidth: 112)
+        let square = LiveActivityMediaLayout.mediaSize(imageAspect: 1.0, totalWidth: 370, availableHeight: 160)
         XCTAssertEqual(square.height, 160, accuracy: 0.1)
         XCTAssertEqual(square.width, 160, accuracy: 0.1)
 
-        // Wide 16:9: 160 * 1.778 = 284.4 > 258 -> clamps width to 258, scales height to ~145.1 (centered vertically, uncropped)
-        let wide = LiveActivityMediaLayout.mediaSize(imageAspect: 16.0 / 9.0, totalWidth: 370, totalHeight: 160, minRightWidth: 112)
-        XCTAssertEqual(wide.width, 258, accuracy: 0.1)
-        XCTAssertLessThan(wide.height, 160)
-        XCTAssertEqual(wide.width / wide.height, 16.0 / 9.0, accuracy: 0.01)
+        // Ultra-wide 3:1 in 370 x 160: width clamps to 370, height scales down uncropped
+        let ultraWide = LiveActivityMediaLayout.mediaSize(imageAspect: 3.0, totalWidth: 370, availableHeight: 160)
+        XCTAssertEqual(ultraWide.width, 370, accuracy: 0.1)
+        XCTAssertLessThan(ultraWide.height, 160)
+        XCTAssertEqual(ultraWide.width / ultraWide.height, 3.0, accuracy: 0.01)
+
+        // Title-above-image mode leaves ~126pt height: fits uncropped inside available height
+        let withTitle = LiveActivityMediaLayout.mediaSize(imageAspect: 16.0 / 9.0, totalWidth: 370, availableHeight: 126)
+        XCTAssertEqual(withTitle.height, 126, accuracy: 0.1)
+        XCTAssertEqual(withTitle.width / withTitle.height, 16.0 / 9.0, accuracy: 0.01)
     }
 
     // MARK: - Screenshot Rendering (Widgets + Live Activity)
@@ -343,16 +355,23 @@ final class WidgetAndLiveActivityTests: XCTestCase {
             }
         }
 
-        // Small widget reference (meme-only, no title)
+        // Small widget reference (both title-above-image and clean image-only)
         let sqImg = makeSyntheticMemeImage(pixelWidth: 720, pixelHeight: 720, label: "SMALL", accent: .systemTeal)
         let smallMeme = CachedMeme(id: "m-small", title: longTitle, mediaType: .image, thumbnailUrl: "", url: "https://memes.marcomiralles.com/v/1", aspectRatio: 1.0)
-        let smallView = widgetFrame(
-            SmallMemeView(meme: smallMeme, image: sqImg, isPlaceholder: false),
+        let smallTitledView = widgetFrame(
+            SmallMemeView(meme: smallMeme, image: sqImg, isPlaceholder: false, showTitle: true),
             size: CGSize(width: 158, height: 158),
             scheme: .dark,
             tinted: false
         )
-        try savePNG(smallView, to: outDir.appendingPathComponent("widget-small-square-dark.png"))
+        try savePNG(smallTitledView, to: outDir.appendingPathComponent("widget-small-square-dark-titled.png"))
+        let smallImageOnlyView = widgetFrame(
+            SmallMemeView(meme: smallMeme, image: sqImg, isPlaceholder: false, showTitle: false),
+            size: CGSize(width: 158, height: 158),
+            scheme: .dark,
+            tinted: false
+        )
+        try savePNG(smallImageOnlyView, to: outDir.appendingPathComponent("widget-small-square-dark-image-only.png"))
 
         // 2. Lock Screen (370x160) & Expanded Dynamic Island (356x112) Live Activity:
         //    tall, square, wide; short + long titles; plus missing-image fallback

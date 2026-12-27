@@ -70,6 +70,10 @@ public struct FixtureFeedSource: FeedSource {
         return Self.item(n, lane: String(id[id.index(after: id.startIndex)..<dash]))
     }
 
+    public func widgetHistory(limit: Int) async throws -> [FeedItem] {
+        (0..<max(1, limit)).compactMap { Self.item($0, lane: "widget") }
+    }
+
     public func flag(_ item: FeedItem, name: String?) async throws {}
 
     public func like(_ id: String, _ liked: Bool) async throws -> Int {

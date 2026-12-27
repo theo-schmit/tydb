@@ -145,6 +145,117 @@ final class FeedStore {
         ensureLoaded()
     }
 
+    /// Show the shared widget history backlog starting at the tapped meme; swiping up steps backward
+    /// through previously shown widgets, and once the backlog is spent the feed continues into Random.
+    func showWidgetHistory(_ items: [FeedItem]) {
+        guard !items.isEmpty else { return }
+        atStart = false
+        failure = nil
+        lanes = [Lane(anchor: .widgetHistory, items: items, anchorSpent: true, from: nil, end: false)]
+        depth = 0
+        onChange()
+        ensureLoaded()
+    }
+
+    /// Resolves the widget history backlog starting at `tappedID`: fetches `/api/widget/history`
+    /// and caches it in the App Group, falling back cleanly to cached hydrated items / recorded
+    /// `CachedMeme` history when offline or against an older server.
+    static func resolveWidgetHistory(
+        tappedID: String,
+        source: any FeedSource,
+        widgetStore: MemeWidgetStore = .shared,
+        limit: Int = MemeWidgetStore.maxHistoryCount
+    ) async -> [FeedItem] {
+        let remote = (try? await source.widgetHistory(limit: limit)) ?? []
+        let pool: [FeedItem]
+        if !remote.isEmpty {
+            if let encoded = try? JSONEncoder().encode(remote) {
+                widgetStore.saveHydratedHistoryData(encoded)
+            }
+            widgetStore.saveSharedHistory(remote.map { item in
+                CachedMeme(
+                    id: item.id,
+                    title: item.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        ? item.title!
+                        : "Meme #\(item.id)",
+                    mediaType: .image,
+                    thumbnailUrl: (item.thumbnail ?? item.url).absoluteString,
+                    url: item.pageURL.absoluteString,
+                    aspectRatio: 1.0
+                )
+            })
+            pool = remote
+        } else {
+            pool = cachedWidgetHistoryFallback(widgetStore: widgetStore, limit: limit)
+        }
+
+        if let idx = pool.firstIndex(where: { $0.id == tappedID }) {
+            return Array(pool[idx...])
+        }
+
+        if let tapped = try? await source.item(id: tappedID) {
+            return [tapped] + pool.filter { $0.id != tappedID }
+        }
+
+        let localCandidates = [widgetStore.sharedState?.meme, widgetStore.sharedState?.next].compactMap { $0 }
+            + widgetStore.loadSharedHistory()
+            + widgetStore.loadCachedMemes()
+        if let local = localCandidates.first(where: { $0.id == tappedID }) {
+            let fallback = fallbackFeedItem(for: local, widgetStore: widgetStore)
+            return [fallback] + pool.filter { $0.id != tappedID }
+        }
+
+        return pool
+    }
+
+    private static func cachedWidgetHistoryFallback(
+        widgetStore: MemeWidgetStore,
+        limit: Int
+    ) -> [FeedItem] {
+        let hydrated: [FeedItem] = widgetStore.loadHydratedHistoryData()
+            .flatMap { try? JSONDecoder().decode([FeedItem].self, from: $0) } ?? []
+        let hydratedByID = Dictionary(uniqueKeysWithValues: hydrated.map { ($0.id, $0) })
+
+        var seen = Set<String>()
+        var merged: [FeedItem] = []
+
+        for meme in widgetStore.loadSharedHistory() {
+            guard seen.insert(meme.id).inserted else { continue }
+            if let full = hydratedByID[meme.id] {
+                merged.append(full)
+            } else {
+                merged.append(fallbackFeedItem(for: meme, widgetStore: widgetStore))
+            }
+            if merged.count >= limit { return merged }
+        }
+
+        for item in hydrated {
+            guard seen.insert(item.id).inserted else { continue }
+            merged.append(item)
+            if merged.count >= limit { break }
+        }
+
+        return merged
+    }
+
+    private static func fallbackFeedItem(
+        for meme: CachedMeme,
+        widgetStore: MemeWidgetStore
+    ) -> FeedItem {
+        let thumbURL = URL(string: meme.thumbnailUrl) ?? MediaCDN.thumbnail(id: meme.id)
+        let mediaURL = widgetStore.hasCachedImage(for: meme.id)
+            ? widgetStore.imageURL(for: meme.id)
+            : thumbURL
+        return FeedItem(
+            id: meme.id,
+            mediaType: .image,
+            fileName: "\(meme.id).jpg",
+            title: meme.title,
+            url: mediaURL,
+            thumbnail: thumbURL
+        )
+    }
+
     func retry() { failure = nil; onChange(); load(depth) }
 
     func commit(_ dir: PageDirection) {

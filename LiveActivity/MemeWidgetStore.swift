@@ -43,7 +43,11 @@ public final class MemeWidgetStore: @unchecked Sendable {
         return TyDBSite.url("/api/widget").absoluteString
     }
     static let debugOriginKey = "tydb.debug.widgetAPI"
+    public static let maxHistoryCount = 20
+    public static let showTitleKey = "tydb.widget.showTitle"
     private static let sharedStateKey = "tydb.widget.shared"
+    private static let sharedHistoryKey = "tydb.widget.sharedHistory"
+    private static let hydratedHistoryKey = "tydb.widget.hydratedHistory"
     private static let userAgent = "tyDB-iOS/1"
     private static let maxThumbnailPixelSize = 720
     private static let jpegQuality: CGFloat = 0.82
@@ -74,6 +78,24 @@ public final class MemeWidgetStore: @unchecked Sendable {
             ?? UserDefaults(suiteName: WidgetSharedStore.appGroupID)
             ?? .standard
         self.session = session
+    }
+
+    // MARK: - Display preferences (shared App Group UserDefaults)
+
+    /// Whether Home Screen widgets and the synced Live Activity show the meme title above the image.
+    /// Defaults to `true` when unset.
+    public var showWidgetTitle: Bool {
+        get {
+            stateLock.withLock {
+                guard userDefaults.object(forKey: Self.showTitleKey) != nil else { return true }
+                return userDefaults.bool(forKey: Self.showTitleKey)
+            }
+        }
+        set {
+            stateLock.withLock {
+                userDefaults.set(newValue, forKey: Self.showTitleKey)
+            }
+        }
     }
 
     // MARK: - Persistence
@@ -235,14 +257,75 @@ public final class MemeWidgetStore: @unchecked Sendable {
 
     /// Saves the state, unless a later answer got here first.
     private func adopt(_ state: SharedWidgetState) -> SharedWidgetState {
-        let current = stateLock.withLock { () -> SharedWidgetState in
-            if let saved = readSharedState(), saved.serverNow > state.serverNow { return saved }
+        let (current, historyIDs) = stateLock.withLock { () -> (SharedWidgetState, Set<String>) in
+            if let saved = readSharedState(), saved.serverNow > state.serverNow {
+                return (saved, Set(readSharedHistory().map(\.id)))
+            }
             userDefaults.set(try? JSONEncoder().encode(state), forKey: Self.sharedStateKey)
-            return state
+            let history = prependSharedHistoryLocked(state.meme)
+            return (state, Set(history.map(\.id)))
         }
-        // Only old files: another widget size may be loading a newer meme's image right now.
-        cleanupStaleImages(keeping: [current.meme.id, current.next?.id ?? ""], olderThan: 3600)
+        // Keep current, next, and recent widget history images on disk for offline backlog browsing.
+        cleanupStaleImages(keeping: historyIDs.union([current.meme.id, current.next?.id ?? ""]), olderThan: 3600)
         return current
+    }
+
+    // MARK: - Shared widget history cache (App Group fallback for offline / older servers)
+
+    public func loadSharedHistory() -> [CachedMeme] {
+        stateLock.withLock { readSharedHistory() }
+    }
+
+    public func saveSharedHistory(_ memes: [CachedMeme]) {
+        stateLock.withLock {
+            writeSharedHistoryLocked(deduplicatedHistory(memes))
+        }
+    }
+
+    public func recordSharedHistory(_ meme: CachedMeme) {
+        stateLock.withLock {
+            _ = prependSharedHistoryLocked(meme)
+        }
+    }
+
+    public func loadHydratedHistoryData() -> Data? {
+        stateLock.withLock { userDefaults.data(forKey: Self.hydratedHistoryKey) }
+    }
+
+    public func saveHydratedHistoryData(_ data: Data) {
+        stateLock.withLock { userDefaults.set(data, forKey: Self.hydratedHistoryKey) }
+    }
+
+    private func readSharedHistory() -> [CachedMeme] {
+        guard let data = userDefaults.data(forKey: Self.sharedHistoryKey),
+              let memes = try? JSONDecoder().decode([CachedMeme].self, from: data) else {
+            return []
+        }
+        return memes
+    }
+
+    private func writeSharedHistoryLocked(_ memes: [CachedMeme]) {
+        guard let data = try? JSONEncoder().encode(memes) else { return }
+        userDefaults.set(data, forKey: Self.sharedHistoryKey)
+    }
+
+    @discardableResult
+    private func prependSharedHistoryLocked(_ meme: CachedMeme) -> [CachedMeme] {
+        let updated = deduplicatedHistory([meme] + readSharedHistory())
+        writeSharedHistoryLocked(updated)
+        return updated
+    }
+
+    private func deduplicatedHistory(_ memes: [CachedMeme]) -> [CachedMeme] {
+        var seen = Set<String>()
+        var out: [CachedMeme] = []
+        out.reserveCapacity(min(memes.count, Self.maxHistoryCount))
+        for meme in memes {
+            guard seen.insert(meme.id).inserted else { continue }
+            out.append(meme)
+            if out.count >= Self.maxHistoryCount { break }
+        }
+        return out
     }
 
     private static let serverTime = Date.ISO8601FormatStyle(includingFractionalSeconds: true)

@@ -7,6 +7,15 @@ struct MemeWidgetEntry: TimelineEntry {
     let meme: CachedMeme?
     let image: UIImage?
     let isPlaceholder: Bool
+    let showTitle: Bool
+
+    init(date: Date, meme: CachedMeme?, image: UIImage?, isPlaceholder: Bool, showTitle: Bool = true) {
+        self.date = date
+        self.meme = meme
+        self.image = image
+        self.isPlaceholder = isPlaceholder
+        self.showTitle = showTitle
+    }
 }
 
 struct MemeTimelineProvider: TimelineProvider {
@@ -30,13 +39,14 @@ struct MemeTimelineProvider: TimelineProvider {
     }
 
     func placeholder(in context: Context) -> MemeWidgetEntry {
-        MemeWidgetEntry(date: .now, meme: nil, image: nil, isPlaceholder: true)
+        MemeWidgetEntry(date: .now, meme: nil, image: nil, isPlaceholder: true, showTitle: store.showWidgetTitle)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (MemeWidgetEntry) -> Void) {
+        let showTitle = store.showWidgetTitle
         if let cached = store.sharedState?.shown(at: .now).meme ?? store.loadCachedMemes().first {
             let image = store.loadImage(for: cached.id)
-            completion(MemeWidgetEntry(date: .now, meme: cached, image: image, isPlaceholder: false))
+            completion(MemeWidgetEntry(date: .now, meme: cached, image: image, isPlaceholder: false, showTitle: showTitle))
             return
         }
 
@@ -52,9 +62,9 @@ struct MemeTimelineProvider: TimelineProvider {
             if fetched == nil { fetched = try? await store.fetchBatch(count: 1).first }
             if let fetched {
                 let image = store.loadImage(for: fetched.id)
-                finish.call(MemeWidgetEntry(date: .now, meme: fetched, image: image, isPlaceholder: false))
+                finish.call(MemeWidgetEntry(date: .now, meme: fetched, image: image, isPlaceholder: false, showTitle: store.showWidgetTitle))
             } else {
-                finish.call(MemeWidgetEntry(date: .now, meme: nil, image: nil, isPlaceholder: true))
+                finish.call(MemeWidgetEntry(date: .now, meme: nil, image: nil, isPlaceholder: true, showTitle: store.showWidgetTitle))
             }
         }
     }
@@ -98,20 +108,29 @@ struct MemeTimelineProvider: TimelineProvider {
         let saved = store.sharedState
         if let saved, saved.isFresh(at: now) {
             let timeline = sharedTimeline(saved, store: store, now: now, jitter: jitter)
-            if let displayed = timeline.entries.first?.meme { await syncLiveActivity(displayed) }
+            if let displayed = timeline.entries.first?.meme {
+                store.recordSharedHistory(displayed)
+                await syncLiveActivity(displayed)
+            }
             return timeline
         }
         do {
             let state = try await store.fetchShared()
             let timeline = sharedTimeline(state, store: store, now: now, jitter: jitter)
-            if let displayed = timeline.entries.first?.meme { await syncLiveActivity(displayed) }
+            if let displayed = timeline.entries.first?.meme {
+                store.recordSharedHistory(displayed)
+                await syncLiveActivity(displayed)
+            }
             return timeline
         } catch is SharedWidgetUnavailable {
             // The batch below, looking again in an hour whether the server has it by then.
         } catch {
             if let saved {
                 let timeline = sharedTimeline(saved, store: store, now: now, jitter: jitter, retrying: true)
-                if let displayed = timeline.entries.first?.meme { await syncLiveActivity(displayed) }
+                if let displayed = timeline.entries.first?.meme {
+                    store.recordSharedHistory(displayed)
+                    await syncLiveActivity(displayed)
+                }
                 return timeline
             }
             let cached = store.loadCachedMemes()
@@ -141,8 +160,15 @@ struct MemeTimelineProvider: TimelineProvider {
         )
     }
 
-    /// Today's meme now and the announced next one on the hour, so every phone switches at the same moment
-    /// without a request. `retrying`: the server could not be reached.
+    /// Next top-of-hour (`:00`) boundary strictly after `date`.
+    static func nextTopOfHour(after date: Date) -> Date {
+        let sec = floor(date.timeIntervalSince1970)
+        let flooredHour = sec - sec.truncatingRemainder(dividingBy: slot)
+        return Date(timeIntervalSince1970: flooredHour + slot)
+    }
+
+    /// Today's meme now and the announced next one on the top of the hour (`:00`), so every phone switches
+    /// together without a request. `retrying`: the server could not be reached.
     static func sharedTimeline(
         _ state: SharedWidgetState,
         store: MemeWidgetStore,
@@ -150,12 +176,13 @@ struct MemeTimelineProvider: TimelineProvider {
         jitter: TimeInterval,
         retrying: Bool = false
     ) -> Timeline<MemeWidgetEntry> {
+        let showTitle = store.showWidgetTitle
         // Never more than an hour ahead, should the phone's clock have been set back since.
         let switchAt = min(state.switchesAt, now.addingTimeInterval(slot))
-        let current = MemeWidgetEntry(date: now, meme: state.meme, image: store.loadImage(for: state.meme.id), isPlaceholder: false)
+        let current = MemeWidgetEntry(date: now, meme: state.meme, image: store.loadImage(for: state.meme.id), isPlaceholder: false, showTitle: showTitle)
         var entries = [current]
         if let next = state.next, let image = store.loadImage(for: next.id) {
-            let following = MemeWidgetEntry(date: max(now, switchAt), meme: next, image: image, isPlaceholder: false)
+            let following = MemeWidgetEntry(date: max(now, switchAt), meme: next, image: image, isPlaceholder: false, showTitle: showTitle)
             entries = switchAt > now ? [current, following] : [following]
         }
         let reload = retrying ? now.addingTimeInterval(retryInterval) : nextCheck(now: now, switchAt: switchAt, jitter: jitter)
@@ -172,23 +199,26 @@ struct MemeTimelineProvider: TimelineProvider {
         return now.addingTimeInterval(checkInterval)
     }
 
-    /// For servers without the shared widget: one hourly entry per cached meme, loading each unique
-    /// meme's `UIImage` at most once (and at most 4 on the Reroll fast-path).
+    /// For servers without the shared widget: one entry per cached meme aligned to `:00` hour boundaries,
+    /// loading each unique meme's `UIImage` at most once.
     static func makeCyclingTimeline(
         memes: [CachedMeme],
         store: MemeWidgetStore,
         now: Date,
         entryCountOverride: Int? = nil,
-        reloadAfter: TimeInterval = slot
+        reloadAfter: TimeInterval? = nil
     ) -> Timeline<MemeWidgetEntry> {
-        let reload = now.addingTimeInterval(reloadAfter)
+        let showTitle = store.showWidgetTitle
+        let firstSwitch = nextTopOfHour(after: now)
+        let reload = reloadAfter.map { now.addingTimeInterval($0) } ?? firstSwitch
         if memes.count == 1 {
             let meme = memes[0]
             let entry = MemeWidgetEntry(
                 date: now,
                 meme: meme,
                 image: store.loadImage(for: meme.id),
-                isPlaceholder: false
+                isPlaceholder: false,
+                showTitle: showTitle
             )
             return Timeline(entries: [entry], policy: .after(reload))
         }
@@ -208,13 +238,14 @@ struct MemeTimelineProvider: TimelineProvider {
         entries.reserveCapacity(totalEntries)
         for index in 0..<totalEntries {
             let meme = memes[index]
-            let entryDate = now.addingTimeInterval(Double(index) * slot)
+            let entryDate = index == 0 ? now : firstSwitch.addingTimeInterval(Double(index - 1) * slot)
             entries.append(
                 MemeWidgetEntry(
                     date: entryDate,
                     meme: meme,
                     image: imagesById[meme.id],
-                    isPlaceholder: false
+                    isPlaceholder: false,
+                    showTitle: showTitle
                 )
             )
         }
@@ -228,7 +259,7 @@ struct MemeWidget: Widget {
             MemeWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("tyDB Meme")
-        .description("The same meme for everyone, a new one every hour. Reroll changes it for everyone.")
+        .description("The same meme for everyone, a new one every hour.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }

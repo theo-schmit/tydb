@@ -984,11 +984,17 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
 
     // MARK: universal links
 
-    /// `/v/<id>` shows that meme, then what is related to it. If it can't be fetched the web feed can still open it.
+    /// `/v/<id>` shows that meme, then what is related to it. When opened from a widget or synced Live Activity
+    /// (`?from=widget`), opens the shared Widget history lane starting at `<id>` so swiping up steps backward
+    /// through previously shown widgets. If it can't be fetched the web feed can still open it.
     func open(_ url: URL) {
         let parts = url.pathComponents
         guard let i = parts.firstIndex(of: "v"), i + 1 < parts.count else { return }
         let id = parts[i + 1]
+        if TyDBSite.isWidgetDeepLink(url) {
+            openWidgetHistory(id: id, fallbackURL: url)
+            return
+        }
         Task { [source = store.source] in
             if let item = try? await source.item(id: id) {
                 self.exitReview()
@@ -996,13 +1002,30 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
                 self.store.show(item)
             } else {
                 // The site can still open it. The feed goes quiet first: never two videos at once.
-                let web = SFSafariViewController(url: url)
-                web.modalPresentationStyle = .fullScreen
-                web.delegate = self
-                self.coordinator.hold(.covered)
-                self.present(web, animated: true)
+                self.presentWebFallback(url)
             }
         }
+    }
+
+    private func openWidgetHistory(id: String, fallbackURL: URL) {
+        Task { [source = store.source] in
+            let items = await FeedStore.resolveWidgetHistory(tappedID: id, source: source)
+            if !items.isEmpty {
+                self.exitReview()
+                self.settleNow()
+                self.store.showWidgetHistory(items)
+            } else {
+                self.presentWebFallback(fallbackURL)
+            }
+        }
+    }
+
+    private func presentWebFallback(_ url: URL) {
+        let web = SFSafariViewController(url: url)
+        web.modalPresentationStyle = .fullScreen
+        web.delegate = self
+        coordinator.hold(.covered)
+        present(web, animated: true)
     }
 
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) { coordinator.release(.covered) }

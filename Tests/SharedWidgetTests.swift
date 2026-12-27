@@ -236,10 +236,11 @@ final class SharedWidgetTests: XCTestCase {
         defer { SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: suite!] as CFDictionary) }
 
         let now = Date.now
+        let expectedSwitch = MemeTimelineProvider.nextTopOfHour(after: now)
         let t = await timeline(at: now)
         XCTAssertEqual(ids(t), (1...12).map { "b\($0)" })
-        XCTAssertEqual(t.entries[1].date.timeIntervalSince(now), 3600, accuracy: 1)
-        XCTAssertEqual(reload(t, after: now), 3600, accuracy: 1)
+        XCTAssertEqual(t.entries[1].date.timeIntervalSince(expectedSwitch), 0, accuracy: 1)
+        XCTAssertEqual(reload(t, after: now), expectedSwitch.timeIntervalSince(now), accuracy: 1)
 
         await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
         let r = await timeline()
@@ -335,5 +336,66 @@ final class SharedWidgetTests: XCTestCase {
         // If active activity was somehow on an older meme, falls back to what the widget shows now.
         XCTAssertEqual(manager.displayedSharedVersion(activeMemeId: "m0", now: .now), 1)
         XCTAssertEqual(manager.displayedSharedVersion(activeMemeId: "m0", now: .now.addingTimeInterval(3605)), 2)
+    }
+
+    // MARK: Widget history deep link & App Group cache
+
+    func testWidgetDeepLinkURLTaggingAndDetection() {
+        let tagged = TyDBSite.widgetMemeURL(from: "https://memes.marcomiralles.com/v/42", fallbackID: "42")
+        XCTAssertEqual(tagged.absoluteString, "https://memes.marcomiralles.com/v/42?from=widget")
+        XCTAssertTrue(TyDBSite.isWidgetDeepLink(tagged))
+
+        // Idempotent: never duplicates `from=widget`.
+        let retagged = TyDBSite.widgetMemeURL(from: tagged.absoluteString, fallbackID: "42")
+        XCTAssertEqual(retagged.absoluteString, "https://memes.marcomiralles.com/v/42?from=widget")
+
+        // Fallback when rawURL is nil.
+        let fallback = TyDBSite.widgetMemeURL(from: nil, fallbackID: "99")
+        XCTAssertTrue(TyDBSite.isWidgetDeepLink(fallback))
+        XCTAssertEqual(fallback.path, "/v/99")
+
+        // Plain `/v/<id>` share links are NOT widget deep links.
+        XCTAssertFalse(TyDBSite.isWidgetDeepLink(URL(string: "https://memes.marcomiralles.com/v/42")!))
+    }
+
+    func testSharedHistoryRecordsReverseChronologicalDeduplicatedUpTo20() async {
+        // Fetch m1, then reroll through m2..m25 so >20 distinct shared widgets are seen.
+        _ = await timeline()
+        for _ in 0..<24 {
+            await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+        }
+        let history = store.loadSharedHistory()
+        XCTAssertEqual(history.count, MemeWidgetStore.maxHistoryCount)
+        XCTAssertEqual(history.map(\.id), (6...25).reversed().map { "m\($0)" })
+
+        // Recording an already-seen meme moves it to the front without duplicating.
+        let older = history.last!
+        store.recordSharedHistory(older)
+        let afterRevisit = store.loadSharedHistory()
+        XCTAssertEqual(afterRevisit.count, MemeWidgetStore.maxHistoryCount)
+        XCTAssertEqual(afterRevisit.first?.id, older.id)
+        XCTAssertEqual(Set(afterRevisit.map(\.id)).count, afterRevisit.count)
+    }
+
+    func testNextTopOfHourAlignsStrictlyToTopOfHour() {
+        let midHour = Date(timeIntervalSince1970: 1_798_413_432) // 2026-12-27T23:17:12Z
+        let next = MemeTimelineProvider.nextTopOfHour(after: midHour)
+        XCTAssertEqual(Int(next.timeIntervalSince1970) % 3600, 0)
+        XCTAssertEqual(next.timeIntervalSince(midHour), 42 * 60 + 48, accuracy: 0.5)
+
+        let exactHour = Date(timeIntervalSince1970: 1_798_416_000) // :00:00
+        let following = MemeTimelineProvider.nextTopOfHour(after: exactHour)
+        XCTAssertEqual(following.timeIntervalSince(exactHour), 3600, accuracy: 0.5)
+    }
+
+    func testShowWidgetTitleDefaultsTruePersistsAndFlowsIntoTimeline() async {
+        XCTAssertTrue(store.showWidgetTitle, "Show Meme Title should default to true")
+        let tShown = await timeline()
+        XCTAssertTrue(tShown.entries.allSatisfy { $0.showTitle })
+
+        store.showWidgetTitle = false
+        XCTAssertFalse(store.showWidgetTitle)
+        let tHidden = await timeline(at: .now.addingTimeInterval(6))
+        XCTAssertTrue(tHidden.entries.allSatisfy { !$0.showTitle })
     }
 }

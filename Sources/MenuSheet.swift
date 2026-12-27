@@ -2,6 +2,7 @@ import ActivityKit
 import SwiftUI
 import UIKit
 import WebKit
+import WidgetKit
 
 /// Native bottom sheet opened from the bottom-right menu button.
 /// Combines Share Queue, Lock Screen meme Live Activity toggle, and Send Feedback.
@@ -17,6 +18,7 @@ struct MenuSheet: View {
 
     @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
     @State private var sharerName: String = SharerName.current ?? ""
+    @State private var showWidgetTitle: Bool = MemeWidgetStore.shared.showWidgetTitle
     @State private var liveActivityEnabled: Bool = false
     @State private var activitiesAuthorized: Bool = true
     @State private var liveActivityBusy: Bool = false
@@ -219,6 +221,19 @@ struct MenuSheet: View {
     private var lockScreenSection: some View {
         Section {
             Toggle(isOn: Binding(
+                get: { showWidgetTitle },
+                set: { newValue in
+                    showWidgetTitle = newValue
+                    MemeWidgetStore.shared.showWidgetTitle = newValue
+                    WidgetCenter.shared.reloadTimelines(ofKind: MemeWidgetReroll.kind)
+                    Task { await MemeLiveActivityManager.shared.refreshDisplayPreference() }
+                }
+            )) {
+                Text("Show Meme Title")
+            }
+            .accessibilityIdentifier("showWidgetTitleToggle")
+
+            Toggle(isOn: Binding(
                 get: { activitiesAuthorized && liveActivityEnabled },
                 set: { newValue in
                     handleLiveActivityToggle(newValue)
@@ -255,10 +270,10 @@ struct MenuSheet: View {
                     .foregroundStyle(.orange)
             }
         } header: {
-            Text("Lock Screen")
+            Text("Widgets & Lock Screen")
         } footer: {
             if activitiesAuthorized {
-                Text("Shows the same meme as the widget on your Lock Screen and Dynamic Island. Everyone gets the same meme, a new one every hour, and Reroll changes it for everyone.")
+                Text("Shows the same meme as the widget on your Lock Screen and Dynamic Island. Everyone gets the same meme, updated at the top of every hour.")
             }
         }
     }
@@ -286,6 +301,7 @@ struct MenuSheet: View {
     // MARK: - Helpers
 
     private func syncLiveActivityState() {
+        showWidgetTitle = MemeWidgetStore.shared.showWidgetTitle
         let authorized = MemeLiveActivityManager.shared.areActivitiesEnabled
         activitiesAuthorized = authorized
         if authorized {

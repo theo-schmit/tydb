@@ -1,4 +1,3 @@
-import AppIntents
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -15,7 +14,7 @@ struct MemeWidgetEntryView: View {
     var body: some View {
         layout
             .containerBackground(for: .widget) { Ink(scheme).ground }
-            .widgetURL(entry.meme.flatMap { URL(string: $0.url) } ?? TyDBSite.origin)
+            .widgetURL(entry.meme.map { TyDBSite.widgetMemeURL(from: $0.url, fallbackID: $0.id) } ?? TyDBSite.origin)
     }
 
     @ViewBuilder private var layout: some View {
@@ -23,9 +22,12 @@ struct MemeWidgetEntryView: View {
             let p = entry.isPlaceholder
             Group {
                 switch family {
-                case .systemMedium: MediumMemeView(meme: meme, image: entry.image, isPlaceholder: p)
-                case .systemLarge:  LargeMemeView(meme: meme, image: entry.image, isPlaceholder: p)
-                default:            SmallMemeView(meme: meme, image: entry.image, isPlaceholder: p)
+                case .systemMedium:
+                    MediumMemeView(meme: meme, image: entry.image, isPlaceholder: p, showTitle: entry.showTitle)
+                case .systemLarge:
+                    LargeMemeView(meme: meme, image: entry.image, isPlaceholder: p, showTitle: entry.showTitle)
+                default:
+                    SmallMemeView(meme: meme, image: entry.image, isPlaceholder: p, showTitle: entry.showTitle)
                 }
             }
             .redacted(reason: p ? .placeholder : [])
@@ -37,31 +39,58 @@ struct MemeWidgetEntryView: View {
     }
 }
 
-// MARK: - Small: the meme alone
+// MARK: - Immersive-styled title header (rendered above the image when Show Meme Title is enabled)
+
+/// Matches the immersive view title (`Inter.semibold(14)`, single-line / compact above the media).
+struct WidgetTitleHeader: View {
+    let title: String
+    var lineLimit: Int = 1
+    var horizontalPadding: CGFloat = 12
+    var topPadding: CGFloat = 10
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Ink(scheme).primary)
+            .lineLimit(lineLimit)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, topPadding)
+    }
+}
+
+// MARK: - Small widget (read-only: optional immersive title above image, or clean image-only)
 
 struct SmallMemeView: View {
     let meme: CachedMeme
     let image: UIImage?
     let isPlaceholder: Bool
+    var showTitle: Bool = true
 
     var body: some View {
-        ZStack {
-            if image == nil && !isPlaceholder {
-                MemeTitleFallbackCard(meme: meme, compact: true)
-            } else {
+        if image == nil && !isPlaceholder {
+            MemeTitleFallbackCard(meme: meme, compact: true)
+        } else if showTitle {
+            VStack(alignment: .leading, spacing: 4) {
+                WidgetTitleHeader(title: meme.title, lineLimit: 1, horizontalPadding: 10, topPadding: 8)
                 MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 4, radius: 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .bottomLeading) {
+                        if meme.mediaType == .video && !isPlaceholder && image != nil {
+                            PlayBadge().padding(8)
+                        }
+                    }
             }
-        }
-        .overlay(alignment: .bottomLeading) {
-            if meme.mediaType == .video && !isPlaceholder && image != nil {
-                PlayBadge().padding(8)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !isPlaceholder {
-                WidgetRerollButton(visualSize: 34)
-                    .padding(4)
-            }
+        } else {
+            MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 4, radius: 12)
+                .overlay(alignment: .bottomLeading) {
+                    if meme.mediaType == .video && !isPlaceholder && image != nil {
+                        PlayBadge().padding(8)
+                    }
+                }
         }
     }
 }
@@ -89,101 +118,29 @@ struct MemeTitleFallbackCard: View {
     }
 }
 
-// MARK: - Medium: adaptive layout per meme shape (side-by-side for tall/square, bottom strip for wide)
-
-enum MediumLayoutMode: Equatable, Sendable {
-    /// Meme flush on the left, title (up to 2 lines) + Reroll cleanly separated on the right.
-    case sideBySide
-    /// Meme in the upper region, slim title + Reroll footer strip below the meme.
-    case bottomStrip
-
-    /// Picks the layout that keeps the meme largest for the Medium widget (~2.14:1).
-    /// Tall, portrait, square, and 4:3 memes (`aspect < 1.4`) stay ~2x larger side-by-side;
-    /// wide/landscape memes (`aspect >= 1.4`, e.g. 16:9) span cleanly above a slim bottom strip.
-    static func choose(memeAspect: Double) -> MediumLayoutMode {
-        let safeAspect = memeAspect > 0 ? memeAspect : 1.0
-        return safeAspect >= 1.4 ? .bottomStrip : .sideBySide
-    }
-}
+// MARK: - Medium widget (read-only: optional immersive title above image, or clean image-only)
 
 struct MediumMemeView: View {
     let meme: CachedMeme
     let image: UIImage?
     let isPlaceholder: Bool
-    @Environment(\.colorScheme) private var scheme
-
-    private var effectiveAspect: Double {
-        if let image { return Double(image.aspect) }
-        return meme.aspectRatio > 0 ? meme.aspectRatio : 1.0
-    }
+    var showTitle: Bool = true
 
     var body: some View {
-        let ink = Ink(scheme)
         if image == nil && !isPlaceholder {
-            ZStack {
-                MemeTitleFallbackCard(meme: meme, compact: false)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                WidgetRerollButton(visualSize: 34, style: .footer)
-                    .padding(6)
-            }
-        } else {
-            switch MediumLayoutMode.choose(memeAspect: effectiveAspect) {
-            case .sideBySide:
-                sideBySideLayout(ink: ink)
-            case .bottomStrip:
-                bottomStripLayout(ink: ink)
-            }
-        }
-    }
-
-    private func sideBySideLayout(ink: Ink) -> some View {
-        GeometryReader { geo in
-            let minRightWidth: CGFloat = 122
-            let idealMediaWidth = geo.size.height * CGFloat(effectiveAspect)
-            let mediaWidth = min(max(88, idealMediaWidth), max(88, geo.size.width - minRightWidth))
-
-            HStack(spacing: 0) {
+            MemeTitleFallbackCard(meme: meme, compact: false)
+        } else if showTitle {
+            VStack(alignment: .leading, spacing: 4) {
+                WidgetTitleHeader(title: meme.title, lineLimit: 1, horizontalPadding: 12, topPadding: 9)
                 MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 4, radius: 10)
-                    .frame(width: mediaWidth, height: geo.size.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottomLeading) {
                         if meme.mediaType == .video && !isPlaceholder && image != nil {
                             PlayBadge().padding(8)
                         }
                     }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(meme.title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(ink.primary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Spacer(minLength: 4)
-
-                    HStack(alignment: .bottom, spacing: 4) {
-                        Wordmark()
-                            .padding(.bottom, 6)
-                        Spacer(minLength: 4)
-                        if !isPlaceholder {
-                            WidgetRerollButton(visualSize: 34, style: .footer)
-                        }
-                    }
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, 8)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
-        }
-    }
-
-    private func bottomStripLayout(ink: Ink) -> some View {
-        VStack(spacing: 0) {
+        } else {
             MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 4, radius: 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottomLeading) {
@@ -191,48 +148,24 @@ struct MediumMemeView: View {
                         PlayBadge().padding(8)
                     }
                 }
-
-            HStack(alignment: .center, spacing: 8) {
-                Text(meme.title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(ink.primary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if !isPlaceholder {
-                    WidgetRerollButton(visualSize: 32, style: .footer)
-                }
-            }
-            .padding(.leading, 12)
-            .padding(.trailing, 6)
-            .padding(.vertical, 2)
-            .frame(minHeight: 46)
         }
     }
 }
 
-// MARK: - Large: meme above slim title + Reroll footer (never on top of the meme)
+// MARK: - Large widget (read-only: optional immersive title above image, or clean image-only)
 
 struct LargeMemeView: View {
     let meme: CachedMeme
     let image: UIImage?
     let isPlaceholder: Bool
-    @Environment(\.colorScheme) private var scheme
+    var showTitle: Bool = true
 
     var body: some View {
-        let ink = Ink(scheme)
         if image == nil && !isPlaceholder {
-            ZStack {
-                MemeTitleFallbackCard(meme: meme, compact: false)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                WidgetRerollButton(visualSize: 36, style: .footer)
-                    .padding(8)
-            }
-        } else {
-            VStack(spacing: 0) {
+            MemeTitleFallbackCard(meme: meme, compact: false)
+        } else if showTitle {
+            VStack(alignment: .leading, spacing: 6) {
+                WidgetTitleHeader(title: meme.title, lineLimit: 2, horizontalPadding: 14, topPadding: 12)
                 MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 6, radius: 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottomLeading) {
@@ -240,25 +173,15 @@ struct LargeMemeView: View {
                             PlayBadge().padding(12)
                         }
                     }
-
-                HStack(alignment: .center, spacing: 8) {
-                    Text(meme.title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(ink.primary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !isPlaceholder {
-                        WidgetRerollButton(visualSize: 36, style: .footer)
+            }
+        } else {
+            MediaSlot(meme: meme, image: image, isPlaceholder: isPlaceholder, inset: 6, radius: 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottomLeading) {
+                    if meme.mediaType == .video && !isPlaceholder && image != nil {
+                        PlayBadge().padding(12)
                     }
                 }
-                .padding(.leading, 14)
-                .padding(.trailing, 8)
-                .padding(.vertical, 6)
-                .frame(minHeight: 50)
-            }
         }
     }
 }
@@ -367,52 +290,6 @@ struct PlayBadge: View {
     }
 }
 
-struct WidgetRerollButton: View {
-    enum Style {
-        /// Translucent dark glass circle for floating over a meme (Small widget).
-        case overlay
-        /// Clean surface circle that adapts to Light, Dark, and Tinted widget footers.
-        case footer
-    }
-
-    /// Visible circle diameter (32–38pt) inside a >= 44×44pt hit target.
-    let visualSize: CGFloat
-    var style: Style = .overlay
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let ink = Ink(scheme)
-        Button(intent: RerollWidgetMemeIntent()) {
-            ZStack {
-                switch style {
-                case .overlay:
-                    Circle()
-                        .fill(.black.opacity(0.6))
-                        .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 0.75))
-                        .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
-                        .frame(width: visualSize, height: visualSize)
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: visualSize * 0.44, weight: .semibold))
-                        .foregroundStyle(.white)
-                case .footer:
-                    Circle()
-                        .fill(ink.primary.opacity(0.10))
-                        .overlay(Circle().strokeBorder(ink.primary.opacity(0.18), lineWidth: 0.75))
-                        .frame(width: visualSize, height: visualSize)
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: visualSize * 0.44, weight: .semibold))
-                        .foregroundStyle(ink.primary)
-                }
-            }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-            .widgetAccentable()
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Reroll meme")
-    }
-}
-
 struct Wordmark: View {
     @Environment(\.colorScheme) private var scheme
 
@@ -422,27 +299,6 @@ struct Wordmark: View {
             .tracking(-0.2)
             .foregroundStyle(Ink(scheme).secondary)
             .widgetAccentable()
-    }
-}
-
-struct MetaLine: View {
-    let meme: CachedMeme
-    let showsType: Bool
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if showsType {
-                if meme.mediaType == .video {
-                    Image(systemName: "play.fill").font(.system(size: 7, weight: .black))
-                }
-                Text(meme.mediaType == .video ? "Video ·" : "Image ·")
-            }
-            Text("#\(meme.id.suffix(6))").monospacedDigit()
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(Ink(scheme).secondary)
-        .lineLimit(1)
     }
 }
 
@@ -502,6 +358,6 @@ extension View {
 
 #Preview("Small", as: .systemSmall) { MemeWidget() } timeline: {
     MemeWidgetEntry(date: .now, meme: nil, image: nil, isPlaceholder: true)
-    MemeWidgetEntry(date: .now, meme: .sample, image: nil, isPlaceholder: false)
-    MemeWidgetEntry(date: .now, meme: nil, image: nil, isPlaceholder: false)
+    MemeWidgetEntry(date: .now, meme: .sample, image: nil, isPlaceholder: false, showTitle: true)
+    MemeWidgetEntry(date: .now, meme: .sample, image: nil, isPlaceholder: false, showTitle: false)
 }

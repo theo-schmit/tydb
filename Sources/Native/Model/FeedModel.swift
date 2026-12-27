@@ -54,6 +54,8 @@ public struct FeedAnchor: Codable, Hashable, Sendable {
     public var label: String
     public init(kind: Kind, key: String, label: String) { self.kind = kind; self.key = key; self.label = label }
     public static func related(to item: FeedItem) -> FeedAnchor { .init(kind: .video, key: item.id, label: item.title ?? item.id) }
+    /// The shared widget history backlog lane, opened from Home Screen widgets and synced Live Activities.
+    public static let widgetHistory = FeedAnchor(kind: .topic, key: "widget", label: "Widget")
 }
 
 /// The site's `FeedPage`.

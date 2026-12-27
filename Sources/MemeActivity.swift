@@ -13,11 +13,16 @@ public struct MemeActivityAttributes: ActivityAttributes {
         public var mediaType: String   // "image" | "video"
         public var url: String
         public var imageVersion: Int
+        /// Whether to display the meme title above the image (synced with `MemeWidgetStore.showWidgetTitle`).
+        /// Optional for backward compatibility with states decoded from older builds (`nil` = `true`).
+        public var showTitle: Bool?
         /// A tiny JPEG of the meme carried inside the activity's own data. The Live Activity draws in a
         /// sandbox that cannot reach the Keychain on device (it reads fail with -25291, errSecNotAvailable),
         /// but this state always arrives, so the image comes with the title. Apple caps attributes + state
         /// at 4 KB combined; `withInlineThumb` keeps the encoded state under `inlineStateBudget`.
         public var thumb: Data?
+
+        public var effectiveShowTitle: Bool { showTitle ?? true }
 
         public init(
             memeId: String,
@@ -25,6 +30,7 @@ public struct MemeActivityAttributes: ActivityAttributes {
             mediaType: String,
             url: String,
             imageVersion: Int,
+            showTitle: Bool? = nil,
             thumb: Data? = nil
         ) {
             self.memeId = memeId
@@ -32,6 +38,7 @@ public struct MemeActivityAttributes: ActivityAttributes {
             self.mediaType = mediaType
             self.url = url
             self.imageVersion = imageVersion
+            self.showTitle = showTitle
             self.thumb = thumb
         }
 
@@ -174,7 +181,8 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             title: meme.title,
             mediaType: meme.mediaType.rawValue,
             url: meme.url,
-            imageVersion: version
+            imageVersion: version,
+            showTitle: widgetStore.showWidgetTitle
         ).withInlineThumb(from: picked.lockJPEG)
         _ = try Activity<MemeActivityAttributes>.request(
             attributes: MemeActivityAttributes(),
@@ -237,10 +245,22 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             title: meme.title,
             mediaType: meme.mediaType.rawValue,
             url: meme.url,
-            imageVersion: picked.imageVersion
+            imageVersion: picked.imageVersion,
+            showTitle: widgetStore.showWidgetTitle
         ).withInlineThumb(from: picked.lockJPEG)
         for activity in stale {
             await activity.update(ActivityContent(state: state, staleDate: nil))
+        }
+    }
+
+    /// Re-pushes the current `showWidgetTitle` preference to any running Meme Live Activities immediately.
+    public func refreshDisplayPreference() async {
+        let showTitle = widgetStore.showWidgetTitle
+        for activity in Activity<MemeActivityAttributes>.activities {
+            var updated = activity.content.state
+            guard updated.showTitle != showTitle else { continue }
+            updated.showTitle = showTitle
+            await activity.update(ActivityContent(state: updated, staleDate: nil))
         }
     }
 

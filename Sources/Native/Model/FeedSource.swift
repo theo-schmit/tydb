@@ -8,6 +8,8 @@ public protocol FeedSource: Sendable {
     func topics() async throws -> [Topic]
     /// One item by id (a `/v/<id>` link); nil when it no longer exists.
     func item(id: String) async throws -> FeedItem?
+    /// Recent shared widget backlog in reverse chronological order (`/api/widget/history`).
+    func widgetHistory(limit: Int) async throws -> [FeedItem]
     /// Flag for review, with the saved sharer name when there is one.
     func flag(_ item: FeedItem, name: String?) async throws
     /// Like, or take it back; the new count.
@@ -19,6 +21,7 @@ public protocol FeedSource: Sendable {
 }
 
 public extension FeedSource {
+    func widgetHistory(limit: Int) async throws -> [FeedItem] { [] }
     func like(_ id: String, _ liked: Bool) async throws -> Int { throw URLError(.unsupportedURL) }
     func reviewTopics() async throws -> [Topic] { [] }
     func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt { throw URLError(.unsupportedURL) }
@@ -118,6 +121,19 @@ public struct LiveFeedSource: FeedSource {
         if (resp as? HTTPURLResponse)?.statusCode == 404 { return nil }
         try Self.check(resp)
         return try Self.decoder.decode(FeedItem.self, from: data)
+    }
+
+    public func widgetHistory(limit: Int = MemeWidgetStore.maxHistoryCount) async throws -> [FeedItem] {
+        struct Answer: Decodable { var items: [FeedItem]; var version: Int }
+        var c = URLComponents(url: URL(string: "/api/widget/history", relativeTo: base)!.absoluteURL, resolvingAgainstBaseURL: false)!
+        c.queryItems = [URLQueryItem(name: "limit", value: "\(max(1, min(50, limit)))")]
+        var r = URLRequest(url: c.url!, timeoutInterval: 12)
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        r.setValue("tyDB-iOS/2", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await session.data(for: r)
+        if (resp as? HTTPURLResponse)?.statusCode == 404 { return [] }
+        try Self.check(resp)
+        return try Self.decoder.decode(Answer.self, from: data).items
     }
 
     public func flag(_ item: FeedItem, name: String?) async throws {
