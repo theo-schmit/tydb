@@ -1,7 +1,7 @@
 import UIKit
 
 // OWNED BY THE ENGINE WORKER. The player's own controls: center pause icon, mute, fullscreen, the progress bar and
-// "-0:00". Small SF Symbols, no backgrounds beyond a soft shadow, on normal and immersive pages alike.
+// "-0:00". Hidden until the reader does something with the player, gone again soon after. Small SF Symbols, no backgrounds beyond a soft shadow, on normal and immersive pages alike.
 
 /// Thin progress bar. Tap to seek, drag to scrub. Its hit area is taller than the 3 pt track it draws.
 @MainActor
@@ -103,7 +103,17 @@ final class PlayerControls: UIView {
     let mute = IconButton(symbol: "speaker.wave.2.fill", id: "engineMute", label: "Mute")
     let fullscreen = IconButton(symbol: "arrow.up.left.and.arrow.down.right", id: "engineFullscreen", label: "Fullscreen")
     let pauseIcon = PlayerControls.centerIcon("pause.fill")
-    private let skipBack = PlayerControls.centerIcon("gobackward.5"), skipForward = PlayerControls.centerIcon("goforward.5")
+    let skipHint = UILabel()
+    private var skipsForward = true
+    /// The controls that come and go; the pause icon and the skip hint have their own rules.
+    private var fading: [UIView] { [progress, remaining, mute, fullscreen] }
+    private(set) var isShown = false
+    private var paused = false
+    private var idle: Task<Void, Never>?, hint: Task<Void, Never>?
+    /// Holds back the pause icon and the controls while a tap may still turn out to be half of a double tap.
+    var quiet = false { didSet { if oldValue, !quiet { applyPaused() } } }
+    /// How long the controls stay after the last touch, and after resuming.
+    static let idleSeconds = 1.2, resumeSeconds = 0.5
     private let isVideo: Bool
 
     private static func centerIcon(_ symbol: String) -> UIImageView {
@@ -131,9 +141,17 @@ final class PlayerControls: UIView {
         pauseIcon.accessibilityIdentifier = "enginePauseIcon"
         pauseIcon.isAccessibilityElement = true
         pauseIcon.accessibilityLabel = "Paused"
-        for v in [progress, remaining, mute, fullscreen, pauseIcon, skipBack, skipForward] as [UIView] { addSubview(v) }
-        skipBack.alpha = 0
-        skipForward.alpha = 0
+        skipHint.font = .systemFont(ofSize: 17, weight: .semibold)
+        skipHint.textColor = .white
+        skipHint.alpha = 0
+        skipHint.accessibilityIdentifier = "engineSkipHint"
+        skipHint.textAlignment = .center
+        skipHint.backgroundColor = UIColor.black.withAlphaComponent(0.4)    // legible on a white frame
+        skipHint.clipsToBounds = true
+        for v in [progress, remaining, mute, fullscreen, pauseIcon, skipHint] as [UIView] { addSubview(v) }
+        for b in [mute, fullscreen] { b.addAction(UIAction { [weak self] _ in self?.reveal() }, for: .touchUpInside) }
+        isShown = Self.alwaysShown
+        for v in fading { v.alpha = isShown ? 1 : 0 }
         progress.isHidden = !isVideo
         remaining.isHidden = !isVideo
         mute.isHidden = !isVideo
@@ -161,20 +179,73 @@ final class PlayerControls: UIView {
         remaining.frame = CGRect(x: 12, y: y, width: 60, height: row)
         pauseIcon.sizeToFit()
         pauseIcon.center = CGPoint(x: b.midX, y: b.midY)
-        for (icon, x) in [(skipBack, 1.0 / 6), (skipForward, 5.0 / 6)] {
-            icon.sizeToFit()
-            icon.center = CGPoint(x: b.width * x, y: b.midY)
+        placeSkipHint()
+    }
+
+    private func placeSkipHint() {
+        let text = skipHint.intrinsicContentSize
+        skipHint.bounds.size = CGSize(width: text.width + 22, height: text.height + 12)
+        skipHint.layer.cornerRadius = skipHint.bounds.height / 2
+        let inset = max(bounds.width * 0.05, 12) + skipHint.bounds.width / 2
+        skipHint.center = CGPoint(x: skipsForward ? bounds.width - inset : inset, y: bounds.midY)
+    }
+
+    /// "-5s" / "+5s" by the edge that was double-tapped. Again, and it starts over.
+    func showSkip(forward: Bool) {
+        skipsForward = forward
+        skipHint.text = "\(forward ? "+" : "-")\(Int(PagerPhysics.skipSeconds))s"
+        skipHint.layer.removeAllAnimations()
+        skipHint.transform = .identity
+        placeSkipHint()
+        skipHint.transform = CGAffineTransform(scaleX: 0.85, y: 0.85)
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.skipHint.alpha = 1
+            self.skipHint.transform = .identity
+        }
+        hint?.cancel()
+        hint = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.57))
+            guard !Task.isCancelled else { return }
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) { self?.skipHint.alpha = 0 }
         }
     }
 
-    /// Brief ±5 s mark on the side that was double-tapped.
-    func flashSkip(forward: Bool) {
-        let icon = forward ? skipForward : skipBack
-        icon.layer.removeAllAnimations()
-        icon.alpha = 1
-        icon.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
-        UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0, options: .allowUserInteraction) { icon.transform = .identity }
-        UIView.animate(withDuration: 0.25, delay: 0.35, options: [.allowUserInteraction, .beginFromCurrentState]) { icon.alpha = 0 }
+    // MARK: coming and going
+
+    /// Where the controls live, along the bottom.
+    var strip: CGRect {
+        let h = Self.height + safeAreaInsets.bottom
+        return CGRect(x: 0, y: bounds.height - h, width: bounds.width, height: h)
+    }
+
+    /// VoiceOver can't reach what is hidden.
+    private static var alwaysShown: Bool { UIAccessibility.isVoiceOverRunning }
+
+    /// The reader touched the player: show the controls, and count down again.
+    func reveal() {
+        if !isShown {
+            isShown = true
+            UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) { for v in self.fading { v.alpha = 1 } }
+        }
+        hide(after: Self.idleSeconds)
+    }
+
+    /// While paused they stay: that is when one scrubs.
+    private func hide(after seconds: Double) {
+        idle?.cancel()
+        guard !paused else { return }
+        idle = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, !self.progress.isScrubbing else { return }
+            self.hide()
+        }
+    }
+
+    func hide() {
+        idle?.cancel()
+        guard isShown, !Self.alwaysShown else { return }
+        isShown = false
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) { for v in self.fading { v.alpha = 0 } }
     }
 
     func update(current: Double, duration: Double) {
@@ -195,11 +266,18 @@ final class PlayerControls: UIView {
         fullscreen.accessibilityValue = on ? "on" : "off"
     }
 
-    func setPaused(_ paused: Bool) {
+    func setPaused(_ on: Bool) {
+        guard paused != on else { return }
+        paused = on
+        if !quiet { applyPaused() }
+    }
+
+    private func applyPaused() {
         guard pauseIcon.isHidden == paused else { return }
         pauseIcon.isHidden = !paused
-        guard paused else { return }
-        pauseIcon.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.pauseIcon.transform = .identity }
+        guard paused else { return hide(after: Self.resumeSeconds) }
+        reveal()
+        pauseIcon.transform = CGAffineTransform(scaleX: 1.15, y: 1.15)
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.pauseIcon.transform = .identity }
     }
 }

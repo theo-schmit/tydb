@@ -26,7 +26,7 @@ final class MediaView: UIView {
         poster.frame = bounds
         poster.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(poster)
-        if let url = item.isVideo ? item.thumbnail : item.url { load(url) }
+        if !item.isStart, let url = item.isVideo ? item.thumbnail : item.url { load(url) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -64,6 +64,15 @@ final class MediaView: UIView {
             guard let image = await Self.decode(url), let self else { return }
             self.poster.image = image
             if self.naturalSize == nil { self.naturalSize = image.size }
+        }
+    }
+
+    private static var warmed = Set<URL>()
+    /// Put posters in the URL cache before their pages exist, so pages flicked through quickly are not black.
+    static func warm(_ items: some Sequence<FeedItem>) {
+        for item in items {
+            guard let url = item.isVideo ? item.thumbnail : item.url, !url.isFileURL, warmed.insert(url).inserted else { continue }
+            URLSession.shared.dataTask(with: url).resume()
         }
     }
 

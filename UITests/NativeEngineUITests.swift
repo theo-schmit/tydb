@@ -52,7 +52,8 @@ final class NativeEngineUITests: XCTestCase {
             wait("down swipe → previous") { $0["index"] == "\(i)" && $0["playing"] == "1" }
             XCTAssertEqual(state["immersive"], immersive)
         }
-        app.buttons["engineFullscreen"].firstMatch.tap()
+        at(0.5, 0.4).tap(); wait("paused, so the controls stay") { $0["controls"] == "1" }
+        app.buttons.matching(identifier: "engineFullscreen").allElementsBoundByIndex.first { $0.isHittable }!.tap()
         wait("the button leaves immersive") { $0["immersive"] == "0" }
     }
 
@@ -70,12 +71,15 @@ final class NativeEngineUITests: XCTestCase {
     }
 
     func testMuteCarriesToEveryVideo() {
+        at(0.5, 0.4).tap(); wait("paused, so the controls stay") { $0["controls"] == "1" }
         app.buttons["engineMute"].firstMatch.tap()
+        at(0.5, 0.4).tap()
         wait("muted") { $0["muted"] == "1" && $0["mutedPlayers"] == "6/6" }
         swipe(0, -0.3)
         wait("next one is muted too") { $0["index"] == "1" && $0["mutedPlayers"] == "6/6" && $0["playing"] == "1" }
         swipe(-0.4, 0)
         wait("and the side one") { $0["depth"] == "1" && $0["mutedPlayers"] == "6/6" && $0["playing"] == "1" }
+        at(0.5, 0.4).tap(); wait("paused again") { $0["controls"] == "1" }
         let mute = app.buttons.matching(identifier: "engineMute").allElementsBoundByIndex.first { $0.isHittable }
         mute?.tap()
         wait("unmuting one unmutes all") { $0["muted"] == "0" && $0["mutedPlayers"] == "0/6" }
@@ -132,6 +136,7 @@ final class NativeEngineUITests: XCTestCase {
 
         // 4. Header: menu button -> opens MenuSheet (without removed Design picker) -> Done
         tapReal(app.buttons["chrome.menu"].firstMatch, "chrome.menu")
+        tapReal(app.buttons["Settings"].firstMatch, "Settings")
         let doneBtn = app.buttons["closeQueueButton"].firstMatch
         XCTAssertTrue(doneBtn.waitForExistence(timeout: 5), "MenuSheet did not open from header menu button")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "chromeStylePicker").firstMatch.exists, "Design picker should be removed")

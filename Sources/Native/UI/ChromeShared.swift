@@ -89,8 +89,8 @@ public enum FaithfulLayout {
 
     public static func mediaRect(in size: CGSize, safeTop: CGFloat, anchored: Bool) -> CGRect {
         let top = safeTop + mediaTop + (anchored ? anchorLine : 0)
-        // --media-cap: 55.3svh + 71px - 5px.
-        let height = max(120, min(size.height * 0.553 + 66, size.height - top - metaMin))
+        // --media-cap: 55.3svh + 71px - 5px. The title line's room comes out of the caption, never out of the media.
+        let height = max(120, min(size.height * 0.553 + 66, size.height - (safeTop + mediaTop) - metaMin))
         return CGRect(x: gutter, y: top, width: size.width - 2 * gutter, height: height)
     }
 }

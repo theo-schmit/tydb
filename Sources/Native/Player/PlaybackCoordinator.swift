@@ -30,8 +30,9 @@ final class PlaybackCoordinator {
     /// Tap-to-pause. Cleared whenever another item becomes active.
     private(set) var userPaused = false
     /// Why the feed is quiet although nobody paused it. Independent reasons, so one ending never overrules another.
-    enum Hold { case background, interruption, covered }
+    enum Hold { case background, interruption, covered, grid }
     private var holds: Set<Hold> = []
+    var isHeld: Bool { !holds.isEmpty }
     private var scrubbing = false
     private var lastRecovery: CFTimeInterval = 0
     private var playbacks: [String: ItemPlayback] = [:]
@@ -42,6 +43,8 @@ final class PlaybackCoordinator {
     /// Called every frame for the active video (progress bar), and on state changes.
     var onTick: (FeedItem) -> Void = { _ in }
     var onStateChange: () -> Void = {}
+    /// The video on screen came to its end. True when the feed goes on to the next one, so that it does not loop.
+    var onEnded: () -> Bool = { false }
 
     // Seek coalescing (Apple QA1820): one seek in flight, the latest request chases it.
     private var seeking = false
@@ -235,6 +238,15 @@ final class PlaybackCoordinator {
 
     private func loop(_ playerItem: AVPlayerItem?) {
         guard let slot = slots.first(where: { $0.player.currentItem === playerItem }) else { return }
+        if slot.item?.id == activeID, onEnded() {
+            // Its last frame stays up while it slides away; from the start again if it comes back.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(0.6))
+                guard let self, slot.player.currentItem === playerItem, slot.item?.id != self.activeID else { return }
+                await slot.player.seek(to: .zero)
+            }
+            return
+        }
         slot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 

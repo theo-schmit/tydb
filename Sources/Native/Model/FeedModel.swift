@@ -22,6 +22,9 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
 
     public enum MediaType: String, Codable, Sendable { case image, video }
     public var isVideo: Bool { mediaType == .video }
+    /// The start screen, which the pager treats as the page above the first meme.
+    public static let start = FeedItem(id: "start", mediaType: .image, fileName: "", url: URL(string: "about:blank")!)
+    public var isStart: Bool { id == Self.start.id }
     /// The site's page for this meme (share links, universal links).
     public var pageURL: URL { TyDBSite.url("/v/\(id)") }
 

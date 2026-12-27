@@ -13,6 +13,9 @@ struct FaithfulChrome: FeedChrome {
     func header(state: FeedHeaderState, actions: FeedActions) -> AnyView {
         AnyView(FaithfulHeader(state: state, actions: actions))
     }
+    func start(state: FeedHeaderState, playback: ItemPlayback, actions: FeedActions) -> AnyView {
+        AnyView(FaithfulSplash(state: state, playback: playback, actions: actions))
+    }
     func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement {
         MediaPlacement(box: FaithfulLayout.mediaRect(in: size, safeTop: safeArea.top, anchored: state.anchor != nil),
                        alignTop: true, cornerRadius: FaithfulLayout.cornerRadius, controlsInMedia: true)
@@ -146,10 +149,10 @@ struct FaithfulHeader: View {
     let state: FeedHeaderState
     let actions: FeedActions
     @State private var query = ""
-    @State private var showSplash = false
     @FocusState private var searchFocused: Bool
     @Namespace private var thumb
     private var queue = ShareQueue.shared
+    private var settings = NativeSettings.shared
 
     init(state: FeedHeaderState, actions: FeedActions) { self.state = state; self.actions = actions }
 
@@ -160,7 +163,7 @@ struct FaithfulHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Button { searchFocused = false; showSplash = true } label: {
+                Button { searchFocused = false; actions.openStart() } label: {
                     SiteGlyph(d: SiteIcon.chevronUp, box: 25, weight: 2.083, size: 25).foregroundStyle(.white.opacity(0.3))
                         .frame(width: 30, height: 30).reach(Self.reach(leading: 10, trailing: 2))
                 }
@@ -196,9 +199,21 @@ struct FaithfulHeader: View {
                 }
                 .accessibilityLabel(!searchFocused ? "Search" : query.isEmpty ? "Close search" : "Clear search").accessibilityIdentifier("chrome.search")
 
-                // Where the site has its auto-scroll and view switches: the app's menu, at the same icon weight.
+                // Where the site has its auto-scroll and view switches: a small menu with both, at the same icon weight.
                 if !searchFocused {
-                    Button(action: actions.openMenu) {
+                    Menu {
+                        Toggle(isOn: Binding { settings.autoplay } set: { settings.autoplay = $0 }) {
+                            Label("Autoplay", systemImage: "play.square.stack")
+                        }
+                        Toggle(isOn: Binding { state.isGrid } set: { _ in actions.toggleGrid() }) {
+                            Label("Grid View", systemImage: "square.grid.2x2")
+                        }
+                        Divider()
+                        Button(action: actions.openMenu) {
+                            Label("Settings", systemImage: "gearshape")
+                            if queue.pendingCount > 0 { Text("\(queue.pendingCount) in the share queue") }
+                        }
+                    } label: {
                         HStack(spacing: 2) {
                             SiteGlyph(d: SiteIcon.more, box: 25, weight: 1.4, size: 25)
                             if queue.pendingCount > 0 {
@@ -209,8 +224,9 @@ struct FaithfulHeader: View {
                         .overlay(alignment: .topTrailing) {
                             if queue.hasFailedItems { Circle().fill(.red).frame(width: 6, height: 6) }
                         }
-                        .frame(minWidth: 25, minHeight: 30).reach(Self.reach(leading: 8, trailing: 10))
+                        .frame(minWidth: 25, minHeight: 30).padding(Self.reach(leading: 8, trailing: 10)).contentShape(Rectangle())
                     }
+                    .chromeTarget().padding(Self.reach(leading: -8, trailing: -10, vertical: -FaithfulLayout.headerReach))     // a Menu takes touches only within its own frame
                     .accessibilityLabel("tyDB Menu").accessibilityIdentifier("chrome.menu")
                     .padding(.leading, 15)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -222,22 +238,22 @@ struct FaithfulHeader: View {
                 Text(label).font(Inter.bold(14)).foregroundStyle(.white.opacity(0.4)).lineLimit(1)
                     .frame(maxWidth: .infinity).frame(height: 20).padding(.top, 10)
                     .accessibilityIdentifier("chrome.anchorLabel")
+                    .transition(.opacity)
             }
         }
         .padding(.top, FaithfulLayout.topGap)
         .padding(.horizontal, FaithfulLayout.gutter)
         .padding(.vertical, FaithfulLayout.headerReach)     // room for the touch targets; the pager offsets the top half
+        // Always as tall as with the title line, from the top down: the host never resizes, so the row never moves.
+        .frame(height: 2 * FaithfulLayout.headerReach + FaithfulLayout.headerRow + FaithfulLayout.anchorLine, alignment: .top)
         .onChange(of: searchFocused) { _, on in state.isSearching = on }
-        .onChange(of: showSplash) { _, up in actions.setCovered(up) }
-        .animation(.spring(duration: 0.4, bounce: 0), value: topicLit)
+        .animation(.spring(duration: 0.2, bounce: 0), value: topicLit)
+        .animation(.easeOut(duration: 0.15), value: label)
         .animation(.spring(duration: 0.3, bounce: 0), value: searchFocused)
-        .fullScreenCover(isPresented: $showSplash) {
-            FaithfulSplash(topics: state.topics, actions: actions) { showSplash = false }
-        }
     }
 
-    private static func reach(leading: CGFloat, trailing: CGFloat) -> EdgeInsets {
-        EdgeInsets(top: FaithfulLayout.headerReach, leading: leading, bottom: FaithfulLayout.headerReach, trailing: trailing)
+    private static func reach(leading: CGFloat, trailing: CGFloat, vertical: CGFloat = FaithfulLayout.headerReach) -> EdgeInsets {
+        EdgeInsets(top: vertical, leading: leading, bottom: vertical, trailing: trailing)
     }
 
     private func submit() {
@@ -268,16 +284,17 @@ struct FaithfulHeader: View {
 // MARK: - Splash: where the site keeps its topics (splash.tsx, topic-tag.tsx)
 
 struct FaithfulSplash: View {
-    let topics: [Topic]
+    let state: FeedHeaderState
+    let playback: ItemPlayback
     let actions: FeedActions
-    let dismiss: () -> Void
     @State private var query = ""
+    @FocusState private var searching: Bool
     @State private var nudge = false
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black.ignoresSafeArea()
+                Color.black.contentShape(Rectangle()).onTapGesture { searching = false }
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         SiteGlyph(d: SiteIcon.search, box: 25, weight: 2.083, size: 22).foregroundStyle(.white.opacity(0.5))
@@ -285,10 +302,10 @@ struct FaithfulSplash: View {
                             .font(Inter.regular(16)).foregroundStyle(.white).tint(.white)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .accessibilityIdentifier("chrome.splashSearch")
-                            .submitLabel(.search).onSubmit {
+                            .focused($searching).submitLabel(.search).onSubmit {
                                 let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
                                 guard !q.isEmpty else { return }
-                                actions.search(q); dismiss()
+                                actions.search(q)
                             }
                     }
                     .padding(.horizontal, 16).frame(height: 44)
@@ -301,10 +318,10 @@ struct FaithfulSplash: View {
                         .accessibilityIdentifier("chrome.wordmark")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 20) {
-                            tag("Random", icon: AnyView(DiceGlyph())) { actions.openFeed(nil); dismiss() }
-                            ForEach(topics) { t in
+                            tag("Random", icon: AnyView(DiceGlyph())) { actions.openFeed(nil) }
+                            ForEach(state.topics) { t in
                                 tag(t.label, icon: t.id == "latest" ? AnyView(SiteGlyph(d: SiteIcon.clock, box: 20, weight: 1.75, size: 20)) : nil) {
-                                    actions.openFeed(FeedAnchor(kind: .topic, key: t.id, label: t.label)); dismiss()
+                                    actions.openFeed(FeedAnchor(kind: .topic, key: t.id, label: t.label))
                                 }
                             }
                         }
@@ -316,16 +333,22 @@ struct FaithfulSplash: View {
                                          startPoint: .leading, endPoint: .trailing))
                     .padding(.top, 22)
                     Spacer()
-                    Button(action: dismiss) {
+                    Button(action: actions.leaveStart) {
                         SiteGlyph(d: SiteIcon.chevronDown, box: 24, weight: 2, size: 24).foregroundStyle(.white)
                             .offset(y: nudge ? 6 : 0).padding(10).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Into the feed").accessibilityIdentifier("chrome.splashDown")
                     .padding(.bottom, 24)
                 }
+                .padding(.top, WindowInsets.current.top).padding(.bottom, WindowInsets.current.bottom)
             }
         }
-        .onAppear { withAnimation(.easeInOut(duration: 0.6).repeatForever().delay(1.4)) { nudge = true } }
+        .ignoresSafeArea()
+        // Only while it is the page on screen: it is kept ready above the first meme.
+        .onChange(of: playback.isActive, initial: true) { _, on in
+            if on { withAnimation(.easeInOut(duration: 0.6).repeatForever().delay(1.4)) { nudge = true } }
+            else { withAnimation(.linear(duration: 0)) { nudge = false }; searching = false }
+        }
     }
 
     /// Splash size: 45pt tall, at least 123 wide, 10pt corners, a 30% white hairline; label 14 semibold at 50%.

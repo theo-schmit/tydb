@@ -44,9 +44,11 @@ final class NativeUICaptionTests: XCTestCase {
         let r = FaithfulLayout.mediaRect(in: size, safeTop: 0, anchored: false)
         XCTAssertEqual(r.minY, 42); XCTAssertEqual(r.height, 537, accuracy: 0.5); XCTAssertEqual(r.width, 373)
         XCTAssertEqual(FaithfulLayout.mediaRect(in: size, safeTop: 0, anchored: true).minY, 72)
-        // iPhone SE: the text keeps its 210pt.
-        let se = FaithfulLayout.mediaRect(in: CGSize(width: 375, height: 667), safeTop: 20, anchored: true)
-        XCTAssertEqual(667 - se.maxY, 210, accuracy: 0.5)
+        // iPhone SE: the text keeps its 210pt, less the title line when there is one (the media never resizes for it).
+        for (anchored, text) in [(false, 210.0), (true, 180)] {
+            let se = FaithfulLayout.mediaRect(in: CGSize(width: 375, height: 667), safeTop: 20, anchored: anchored)
+            XCTAssertEqual(667 - se.maxY, text, accuracy: 0.5)
+        }
     }
 
     @MainActor func testFlagIsSentOncePerItem() {

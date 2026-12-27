@@ -13,6 +13,28 @@ final class NativeEngineMathTests: XCTestCase {
         XCTAssertEqual(d(0.2, 9000), 1, "never more than one page")
     }
 
+    func testFlicksFromAPageStillSlidingIn() {
+        let h: CGFloat = 800
+        func d(_ p: CGFloat, _ v: CGFloat, from s: CGFloat) -> Int { PagerMath.pageDelta(offset: p * h, velocity: v, pageLength: h, start: s * h) }
+        XCTAssertEqual(PagerMath.pageDelta(offset: 0, velocity: 900, pageLength: h), 1, "a flick too short to have moved anything")
+        for s: CGFloat in [-0.9, -0.5, -0.1] {
+            XCTAssertEqual(d(s + 0.05, 900, from: s), 1, "onward, although the page is still short of its place")
+            XCTAssertEqual(d(s, 900, from: s), 1)
+            XCTAssertEqual(d(s + 0.05, 100, from: s), 0, "a gentle nudge onward never goes back")
+            XCTAssertEqual(d(s - 0.05, -900, from: s), -1, "and back again is back")
+            XCTAssertEqual(d(-s - 0.05, -900, from: -s), -1, "the same the other way")
+            XCTAssertEqual(d(-s + 0.05, 900, from: -s), 1)
+        }
+    }
+
+    @MainActor func testTheTitleLineMovesTheMediaDownWithoutResizingIt() {
+        for (size, top) in [(CGSize(width: 402, height: 874), 62.0), (CGSize(width: 375, height: 667), 20), (CGSize(width: 440, height: 956), 62)] {
+            let a = FaithfulLayout.mediaRect(in: size, safeTop: top, anchored: false), b = FaithfulLayout.mediaRect(in: size, safeTop: top, anchored: true)
+            XCTAssertEqual(a.size, b.size); XCTAssertEqual(b.minY - a.minY, FaithfulLayout.anchorLine)
+            XCTAssertGreaterThan(size.height - b.maxY, 120, "there is still a caption")
+        }
+    }
+
     func testAxisLockAndRubberBand() {
         XCTAssertEqual(PagerMath.lockAxis(translation: CGPoint(x: 10, y: 9), velocity: .zero), .vertical)
         XCTAssertEqual(PagerMath.lockAxis(translation: CGPoint(x: 14, y: 9), velocity: .zero), .horizontal)

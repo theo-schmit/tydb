@@ -3,82 +3,8 @@ import XCTest
 /// The usability audit: every control, gesture, sheet and menu item of the real integrated app (native feed, fixture
 /// videos, no network), pressed with real touches at the place a finger would land.
 @MainActor
-final class NativeAuditUITests: XCTestCase {
-    private var app: XCUIApplication!
-    private let shots = ProcessInfo.processInfo.environment["TYDB_SHOTS"] ?? "/tmp/tydb-audit"
-
-    override func setUp() async throws {
-        continueAfterFailure = false
-        try? FileManager.default.createDirectory(atPath: shots, withIntermediateDirectories: true)
-    }
-
-    private func launch(_ extra: [String] = []) {
-        app = XCUIApplication()
-        app.launchArguments = ["-tydbFixtures", "1", "-tydbFeed", "native", "-tydbSharerNameAsked", "1"] + extra
-        app.launch()
-        wait("first video plays, with sound") { $0["active"] == "fmain-0" && $0["playing"] == "1" && $0["muted"] == "0" }
-    }
-
-    // MARK: helpers
-
-    private var state: [String: String] {
-        let s = app.staticTexts["engineDebug"].firstMatch.label
-        return Dictionary(s.split(separator: " ").compactMap { p in
-            let kv = p.split(separator: "=", maxSplits: 1).map(String.init)
-            return kv.count == 2 ? (kv[0], kv[1]) : nil
-        }, uniquingKeysWith: { $1 })
-    }
-
-    private func wait(_ what: String, timeout: Double = 15, line: UInt = #line, _ ok: ([String: String]) -> Bool) {
-        let end = Date().addingTimeInterval(timeout)
-        var s = [String: String]()
-        repeat {
-            s = state
-            if ok(s) { XCTAssertLessThanOrEqual(Int(s["max"] ?? "9") ?? 9, 1, "two videos played at once: \(what)", line: line); return }
-            usleep(50_000)
-        } while Date() < end
-        shot("FAIL-\(name.filter { $0.isLetter })-\(line)")
-        XCTFail("\(what): \(s)", line: line)
-    }
-
-    private func shot(_ name: String) {
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
-    }
-
-    /// Up to five pages exist at once; the one meant is the one on screen.
-    private func find(_ id: String, timeout: Double = 8, line: UInt = #line) -> XCUIElement {
-        let q = app.descendants(matching: .any).matching(identifier: id)
-        let end = Date().addingTimeInterval(timeout)
-        repeat {
-            let window = app.windows.firstMatch.frame       // each time: it moves while the app comes back from the Home Screen
-            if let e = q.allElementsBoundByIndex.first(where: { $0.exists && !$0.frame.isEmpty && window.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }) { return e }
-            usleep(100_000)
-        } while Date() < end
-        shot("MISSING-\(id)")
-        XCTFail("\(id) is not on screen", line: line)
-        return q.firstMatch
-    }
-
-    private func onScreen(_ id: String) -> Bool {
-        let window = app.windows.firstMatch.frame
-        return app.descendants(matching: .any).matching(identifier: id).allElementsBoundByIndex
-            .contains { $0.exists && !$0.frame.isEmpty && window.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-    }
-
-    private func gone(_ id: String, line: UInt = #line) {
-        let end = Date().addingTimeInterval(6)
-        while onScreen(id) { if Date() > end { shot("STILL-\(id)"); XCTFail("\(id) is still there", line: line); return }; usleep(100_000) }
-    }
-
-    /// A touch at a spot of the element, by coordinate: XCUIElement.tap() may activate through accessibility instead.
-    private func tap(_ id: String, _ dx: CGFloat = 0.5, _ dy: CGFloat = 0.5, line: UInt = #line) {
-        find(id, line: line).coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
-    }
-
-    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
-    private func swipe(_ dx: CGFloat, _ dy: CGFloat, from: CGPoint = CGPoint(x: 0.5, y: 0.4)) {
-        at(from.x, from.y).press(forDuration: 0.01, thenDragTo: at(from.x + dx, from.y + dy), withVelocity: .fast, thenHoldForDuration: 0)
-    }
+final class NativeAuditUITests: NativeUITestCase {
+    private func launch(_ extra: [String] = []) { launchNative(extra) }
 
     private func closeShareSheet(_ sheet: XCUIElement, line: UInt = #line) {
         at(0.5, 0.3).tap()      // the dimmed feed above it
@@ -104,6 +30,7 @@ final class NativeAuditUITests: XCTestCase {
             tap("chrome.splashDown"); gone("chrome.wordmark")
         }
         find("chrome.menu").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 14, dy: 15)).tap()
+        tap("Settings")
         tap("closeQueueButton"); gone("closeQueueButton")
     }
 
@@ -178,7 +105,10 @@ final class NativeAuditUITests: XCTestCase {
         latest.press(forDuration: 0.05, thenDragTo: latest.withOffset(CGVector(dx: -230, dy: 0)))
         tap("chrome.tag.Family Guy")
         wait("a tag further along") { $0["active"] == "ftopicfamilyguy-0" && $0["playing"] == "1" }
-        tap("chrome.topics"); tap("chrome.tag.Random")
+        tap("chrome.topics")        // the tags are where they were left
+        let far = find("chrome.tag.Family Guy").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        far.press(forDuration: 0.05, thenDragTo: far.withOffset(CGVector(dx: 260, dy: 0)))
+        tap("chrome.tag.Random")
         wait("Random tag") { $0["active"]!.hasPrefix("fmain-") && $0["playing"] == "1" && $0["anchor"] == "-" }
 
         tap("chrome.topics"); tap("chrome.splashSearch"); app.typeText("dogs\n")
@@ -237,10 +167,10 @@ final class NativeAuditUITests: XCTestCase {
     func testPlayerControlsInNormalAndImmersive() {
         launch()
         for immersive in [false, true] {
-            if immersive { tap("engineFullscreen"); wait("the button opens immersive") { $0["immersive"] == "1" && $0["playing"] == "1" } }
-            tap("engineMute"); wait("mute") { $0["muted"] == "1" && $0["paused"] == "0" }
+            if immersive { at(0.5, 0.4).tap(); tap("engineFullscreen"); at(0.5, 0.4).tap(); wait("the button opens immersive") { $0["immersive"] == "1" && $0["playing"] == "1" } }
+            at(0.5, 0.4).tap(); wait("tap pauses") { $0["paused"] == "1" && $0["playing"] == "0" && $0["controls"] == "1" }
+            tap("engineMute"); wait("mute") { $0["muted"] == "1" && $0["paused"] == "1" }
             tap("engineMute"); wait("unmute") { $0["muted"] == "0" && $0["mutedPlayers"] == "0/6" }
-            at(0.5, 0.4).tap(); wait("tap pauses") { $0["paused"] == "1" && $0["playing"] == "0" }
             XCTAssertTrue(app.images["enginePauseIcon"].firstMatch.exists)
             let label = find("engineRemaining").label
             XCTAssertNotNil(label.wholeMatch(of: /-\d+:\d\d/), "remaining time reads \(label)")
@@ -251,12 +181,12 @@ final class NativeAuditUITests: XCTestCase {
                 wait("progress tap \(x)") { abs(Double($0["t"]!)! / Double($0["d"]!)! - x) < 0.05 && $0["paused"] == "1" }
             }
             at(0.15, 0.4).doubleTap(); wait("skip back") { Double($0["t"]!)! < Double($0["d"]!)! * 0.75 - 4 }
-            at(0.5, 0.4).tap(); wait("plays") { $0["playing"] == "1" }
             // A long still press on the bar's thumb scrubs, never pages.
             bar.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).press(forDuration: 0.1, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)))
+            at(0.5, 0.4).tap()
             wait("plays on after a scrub") { $0["playing"] == "1" && $0["index"] == "0" && $0["depth"] == "0" && $0["tol"] == "0" }
         }
-        tap("engineFullscreen"); wait("and closes it") { $0["immersive"] == "0" && $0["playing"] == "1" }
+        at(0.5, 0.4).tap(); tap("engineFullscreen"); at(0.5, 0.4).tap(); wait("and closes it") { $0["immersive"] == "0" && $0["playing"] == "1" }
         _ = find("chrome.random")
     }
 
@@ -294,7 +224,7 @@ final class NativeAuditUITests: XCTestCase {
         shot("image")
         at(0.5, 0.35).tap(); at(0.85, 0.35).doubleTap()
         wait("taps do nothing") { $0["paused"] == "0" && $0["index"] == "4" }
-        tap("engineFullscreen"); wait("fullscreen image") { $0["immersive"] == "1" }
+        at(0.5, 0.35).tap(); tap("engineFullscreen"); wait("fullscreen image") { $0["immersive"] == "1" }
         shot("image-immersive")
         swipe(0, -0.3)
         wait("then a video plays") { $0["index"] == "5" && $0["playing"] == "1" && $0["immersive"] == "1" }
@@ -304,7 +234,7 @@ final class NativeAuditUITests: XCTestCase {
 
     func testMenuEveryItem() {
         launch(["-tydbSeedShareQueueMixed"])
-        tap("chrome.menu")
+        tap("chrome.menu"); tap("Settings")
         _ = find("closeQueueButton")
         shot("menu")
         let grab = find("closeQueueButton").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: -120, dy: 0))

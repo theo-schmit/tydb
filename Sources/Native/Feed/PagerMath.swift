@@ -19,11 +19,18 @@ enum PagerPhysics {
     static let horizontalBias: CGFloat = 1.25
     /// A page starts playing the moment this much of it is visible (avfoundation-playback §3.1).
     static let handoffFraction: CGFloat = 0.25
+    /// A second tap on the same side this soon after the first is a double tap.
+    static let doubleTapWindow: Double = 0.28
+    /// A page still moving on one axis gives way to a swipe this much more along the other.
+    static let turnBias: CGFloat = 2
     /// Double-tap skip. ±5 s, not YouTube's 10: tyDB clips run 5–60 s, so 10 s would skip most of a meme.
     static let skipSeconds: Double = 5
 }
 
-enum Axis: Equatable, Sendable { case vertical, horizontal }
+enum Axis: Equatable, Sendable {
+    case vertical, horizontal
+    var other: Axis { self == .vertical ? .horizontal : .vertical }
+}
 
 enum PagerMath {
     /// WWDC18 "Designing Fluid Interfaces" projection: distance travelled from `velocity` (pt/s) until rest.
@@ -31,18 +38,21 @@ enum PagerMath {
         (velocity / 1000) * rate / (1 - rate)
     }
 
-    /// Which page a release lands on, relative to the settled page: -1, 0 or +1 (never more than one per swipe).
-    /// `offset` is how far the content has moved toward the next page (pt), `velocity` the same axis in pt/s.
+    /// Which page a release lands on, relative to the settled page: -1, 0 or +1.
+    /// `offset` is how far the content has moved toward the next page (pt), `velocity` the same axis in pt/s, `start`
+    /// where the finger took hold: 0, or short of the settled page when it caught one still sliding in.
     /// A flick commits in its own direction, but only away from where the finger already is: dragging 60% toward the
-    /// next page and flicking back snaps back rather than jumping to the previous page (§2, rule 4).
-    static func pageDelta(offset: CGFloat, velocity: CGFloat, pageLength: CGFloat) -> Int {
+    /// next page and flicking back snaps back rather than jumping to the previous page (§2, rule 4). From a page still
+    /// sliding in, a flick onward always goes one further: that is what makes fast swipes add up.
+    static func pageDelta(offset: CGFloat, velocity: CGFloat, pageLength: CGFloat, start: CGFloat = 0) -> Int {
         guard pageLength > 0 else { return 0 }
-        let p = offset / pageLength
-        let raw: CGFloat
-        if velocity >= PagerPhysics.flickVelocity { raw = p > 0 ? 1 : 0 }
-        else if velocity <= -PagerPhysics.flickVelocity { raw = p < 0 ? -1 : 0 }
-        else { raw = ((offset + project(velocity)) / pageLength).rounded() }
-        return Int(max(-1, min(1, raw)))
+        if start > 0 { return -pageDelta(offset: -offset, velocity: -velocity, pageLength: pageLength, start: -start) }
+        if velocity >= PagerPhysics.flickVelocity { return offset >= start ? 1 : 0 }
+        if velocity <= -PagerPhysics.flickVelocity { return offset <= 0 ? -1 : 0 }
+        // Slow: the nearest page, except that moving onward from a caught page counts from where it was caught.
+        let onward = start < 0 && offset >= start
+        let page = (((onward ? offset - start : offset) + project(velocity)) / pageLength).rounded()
+        return Int(max(onward ? 0 : -1, min(1, page)))
     }
 
     /// Apple's rubber band: `x` raw overscroll (pt, signed), `d` the viewport length on that axis.

@@ -33,6 +33,8 @@ public final class FeedHeaderState {
     /// True while the side lane (horizontal swipe) is showing related/topic items.
     public var inSideLane = false
     public var isImmersive = false
+    /// The current lane as a grid of stills instead of one at a time.
+    public var isGrid = false
     /// The header's search field has the keyboard; a touch on the feed then only puts it away.
     public var isSearching = false
     public init() {}
@@ -47,8 +49,10 @@ public struct FeedActions {
     public var search: (String) -> Void = { _ in }
     /// Start a new feed: a topic, or nil for a fresh shuffle (the start screen's tags).
     public var openFeed: (FeedAnchor?) -> Void = { _ in }
-    /// Something opaque covers the feed (the start screen): nothing may play behind it.
-    public var setCovered: (Bool) -> Void = { _ in }
+    /// Scroll up to the start screen, wherever in the feed this is, and back down to where the reader was.
+    public var openStart: () -> Void = {}
+    public var leaveStart: () -> Void = {}
+    public var toggleGrid: () -> Void = {}
     public var openSideLane: () -> Void = {}
     public var flag: (FeedItem) -> Void = { _ in }
     public var share: (FeedItem) -> Void = { _ in }
@@ -81,6 +85,8 @@ public protocol FeedChrome {
     func itemOverlay(item: FeedItem, playback: ItemPlayback, actions: FeedActions) -> AnyView
     /// Drawn once at the top of the feed (hidden in immersive mode by the engine).
     func header(state: FeedHeaderState, actions: FeedActions) -> AnyView
+    /// The page above the first meme. `playback.isActive` while it is the one on screen.
+    func start(state: FeedHeaderState, playback: ItemPlayback, actions: FeedActions) -> AnyView
     func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement
     /// Full-page view while there is nothing to show; `retry` reloads.
     func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView

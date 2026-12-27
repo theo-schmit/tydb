@@ -119,6 +119,8 @@ private final class PreviewController: UIViewController {
         a.goHome = { follow(nil) }
         a.openFeed = follow
         a.search = { follow(FeedAnchor(kind: .search, key: $0, label: $0)) }
+        a.openStart = { [log] in log.text = "start" }
+        a.toggleGrid = { [state, log] in state.isGrid.toggle(); log.text = "grid:\(state.isGrid)" }
         a.openSideLane = { [state, log, item, weak self] in state.anchor = .related(to: item); state.inSideLane = true; log.text = "sideLane"; self?.relayout() }
         a.flag = { [log] in log.text = "flag:\($0.id)" }
         a.share = { [log] in log.text = "share:\($0.id)" }

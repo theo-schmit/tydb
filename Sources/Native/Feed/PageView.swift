@@ -4,10 +4,12 @@ import UIKit
 // OWNED BY THE ENGINE WORKER. One page of the feed: media, the UI worker's overlay, the engine's controls, and the
 // page's taps. Layering (bottom → top): media, chrome.itemOverlay, controls.
 //
-// Taps, and why single taps are not delayed: the page is split in thirds. The middle third has only a single tap
-// (pause/play), with no double tap to wait for, so it fires on touch-up. The outer thirds have the double tap
-// (skip ∓5 s); a single tap there also toggles pause but must wait out the double-tap window (~250 ms), the
-// documented cost of `require(toFail:)` (reels-physics §7). None of the taps gate the pager's pan, which never waits
+// Taps act on touch-up, always: nothing waits to see whether a second tap is coming. In the outer thirds a second tap
+// on the same side within the window makes the pair a skip of 5 s: it takes back the first tap's pause and skips. Only
+// the picture and sound answer the first side tap at once; the pause icon and controls hold off until the window has
+// passed, so a double tap shows its "+5s" and nothing else.
+// While the controls are hidden, a tap where they live (the bottom strip) brings them up without pausing.
+// None of the taps gate the pager's pan, which never waits
 // on any recognizer. Long press (0.3 s, 10 pt) toggles immersive and fails into the pan as soon as the finger moves.
 
 @MainActor
@@ -37,43 +39,60 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         accessibilityIdentifier = "enginePage-\(item.id)"
         self.overlay.view.backgroundColor = .clear
         self.overlay.safeAreaRegions = .container    // the caption does not make room for the search's keyboard
-        overlayContainer.passthrough = self.overlay.view
+        if item.isStart { media.isHidden = true; controls.isHidden = true }     // the overlay is the whole page
+        else { overlayContainer.passthrough = self.overlay.view }
         for v in [media, overlayContainer, controls] as [UIView] { addSubview(v) }
         media.onSizeKnown = { [weak self] in self?.place() }
         self.overlay.view.frame = overlayContainer.bounds
         self.overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlayContainer.addSubview(self.overlay.view)
 
-        let center = UITapGestureRecognizer(target: self, action: #selector(centerTap))
-        let sideDouble = UITapGestureRecognizer(target: self, action: #selector(sideDoubleTap(_:)))
-        sideDouble.numberOfTapsRequired = 2
-        let sideSingle = UITapGestureRecognizer(target: self, action: #selector(centerTap))
-        sideSingle.require(toFail: sideDouble)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(longPress(_:)))
         hold.minimumPressDuration = 0.3
         hold.allowableMovement = 10
         // The hold must fail first or its finger-up would also count as a tap; it fails on lift, so nothing waits.
-        center.require(toFail: hold)
-        sideSingle.require(toFail: hold)
-        for g in [center, sideDouble, sideSingle, hold] {
+        tap.require(toFail: hold)
+        for g in [tap, hold] {
             g.delegate = self
             g.cancelsTouchesInView = false
             addGestureRecognizer(g)
         }
-        centerTapRecognizer = center
     }
-
-    private var centerTapRecognizer: UITapGestureRecognizer?
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func centerTap() { if tapsEnabled(), item.isVideo { onTogglePause() } }
+    /// The first tap of what may become a double tap.
+    private var sideTap: (forward: Bool, at: CFTimeInterval)?
 
-    @objc private func sideDoubleTap(_ g: UITapGestureRecognizer) {
-        guard tapsEnabled(), item.isVideo else { return }
-        let forward = g.location(in: self).x > bounds.midX
-        controls.flashSkip(forward: forward)
-        onSkip(forward ? PagerPhysics.skipSeconds : -PagerPhysics.skipSeconds)
+    @objc private func tapped(_ g: UITapGestureRecognizer) { tap(at: g.location(in: self)) }
+
+    func tap(at p: CGPoint) {
+        guard tapsEnabled() else { return }
+        let first = sideTap
+        sideTap = nil
+        guard item.isVideo else { return controls.reveal() }
+        let x = p.x / max(bounds.width, 1), now = CACurrentMediaTime()
+        let forward: Bool? = x < 1.0 / 3 ? false : x > 2.0 / 3 ? true : nil
+        if let forward, let first, first.forward == forward, now - first.at < PagerPhysics.doubleTapWindow {
+            onTogglePause()     // back to how it was before the first tap, and only then let the controls look
+            controls.quiet = false
+            controls.showSkip(forward: forward)
+            onSkip(forward ? PagerPhysics.skipSeconds : -PagerPhysics.skipSeconds)
+            return
+        }
+        controls.quiet = false
+        if !controls.isShown, controls.strip.contains(convert(p, to: controls)) { return controls.reveal() }
+        if let forward {
+            sideTap = (forward, now)
+            controls.quiet = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + PagerPhysics.doubleTapWindow) { [weak self] in
+                guard let self, self.sideTap?.at == now else { return }
+                self.sideTap = nil
+                self.controls.quiet = false
+            }
+        }
+        onTogglePause()
     }
 
     @objc private func longPress(_ g: UILongPressGestureRecognizer) {
@@ -83,13 +102,11 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if item.isStart { return false }
         // A touch the chrome claimed (a button, the caption) is not for the player.
         if touch.view is UIControl || touch.view?.isDescendant(of: overlayContainer) == true { return false }
         if !immersive, placement.controlsInMedia, !media.frame.contains(touch.location(in: self)) { return false }
-        guard g is UITapGestureRecognizer else { return true }
-        let x = touch.location(in: self).x / max(bounds.width, 1)
-        let inCenter = x > 1.0 / 3 && x < 2.0 / 3
-        return (g === centerTapRecognizer) == inCenter
+        return true
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -97,7 +114,18 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     // MARK: state
 
     private var immersive = false
-    var placement = MediaPlacement(box: .zero) { didSet { if placement != oldValue { place() } } }
+    private(set) var placement = MediaPlacement(box: .zero)
+
+    /// Animated, the media and the caption under it move together: the header's title line pushes the media down and
+    /// the caption gives up the room.
+    func setPlacement(_ p: MediaPlacement, animated: Bool) {
+        guard p != placement else { return }
+        placement = p
+        guard animated, !item.isStart else { return place() }
+        withAnimation(.smooth(duration: 0.22)) {
+            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) { self.place() }
+        }
+    }
 
     override func layoutSubviews() { super.layoutSubviews(); place() }
 
@@ -106,7 +134,7 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         guard bounds.width > 0 else { return }
         overlayContainer.frame = bounds
         let box = immersive || placement.box.isEmpty ? bounds : placement.box
-        let rect = media.fitted(in: box, alignTop: !immersive && placement.alignTop)
+        let rect = item.isStart ? bounds : media.fitted(in: box, alignTop: !immersive && placement.alignTop)
         media.frame = rect
         media.layer.cornerRadius = immersive ? 0 : placement.cornerRadius
         controls.frame = !immersive && placement.controlsInMedia ? rect : bounds
