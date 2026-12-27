@@ -81,12 +81,20 @@ final class PlaybackCoordinator {
 
     private func configure(_ slot: Slot) {
         slot.player.actionAtItemEnd = .none     // loop in place: rate stays 1, `loop` seeks back to 0
+        slot.player.automaticallyWaitsToMinimizeStalling = false
         slot.player.isMuted = NativeSettings.shared.isMuted
         slot.player.preventsDisplaySleepDuringVideoPlayback = true
-        slot.observations = [slot.player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+        slot.observations = [slot.player.observe(\.rate, options: [.new]) { [weak self, weak slot] _, _ in
             // Our own rate changes land here synchronously, so an overlap inside one turn would be counted.
-            if Thread.isMainThread { MainActor.assumeIsolated { self?.recordPlaying() } }
-            else { Task { @MainActor in self?.recordPlaying() } }
+            let check = {
+                guard let self, let slot else { return }
+                if slot.player.rate > 0, (slot.item?.id != self.activeID || self.shouldHold) {
+                    slot.player.pause()
+                }
+                self.recordPlaying()
+            }
+            if Thread.isMainThread { MainActor.assumeIsolated(check) }
+            else { Task { @MainActor in check() } }
         }]
     }
 
@@ -199,7 +207,7 @@ final class PlaybackCoordinator {
             slot.player.pause()
         } else {
             for other in slots where other !== slot { other.player.pause() }
-            slot.player.playImmediately(atRate: 1)
+            slot.player.play()
         }
         playbacks[item.id]?.isPlaying = !shouldHold
         recordPlaying()

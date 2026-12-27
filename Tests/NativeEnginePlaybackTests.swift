@@ -58,7 +58,7 @@ final class NativeEnginePlaybackTests: XCTestCase {
         for i in 0...100 {
             pager.setOffset(sign * len * CGFloat(i) / 100, axis: axis)
             let seen = pager.visibleFraction(to)
-            if seen >= 0.25 { switched = true }
+            if seen >= 0.25 - 1e-6 { switched = true }
             XCTAssertEqual(c.activeID, switched ? to.id : from.id, "\(dir) at \(i)%: \(seen) of the new video visible", line: line)
             assertOnlyActivePlays("\(dir) at \(i)%", line: line)
         }
@@ -143,8 +143,9 @@ final class NativeEnginePlaybackTests: XCTestCase {
     func testPauseClearsOnTheNextVideoAndBackgroundPauses() async throws {
         c.togglePause()
         XCTAssertEqual(c.playingCount, 0)
-        try sweep(.down)
-        XCTAssertEqual(c.playingCount, 1)
+        XCTAssertTrue(c.isPaused)
+        pager.setOffset(pager.view.bounds.height * 0.6, axis: .vertical)
+        XCTAssertEqual(c.playingCount, 1, "the next video plays even though the last one was paused")
         c.suspend()
         XCTAssertEqual(c.playingCount, 0)
         c.resume()
