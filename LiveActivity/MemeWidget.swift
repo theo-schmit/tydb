@@ -163,7 +163,7 @@ struct MemeTimelineProvider: TimelineProvider {
         return now.addingTimeInterval(checkInterval)
     }
 
-    /// For servers without the shared widget: hourly entries across the cached batch, loading each unique
+    /// For servers without the shared widget: one hourly entry per cached meme, loading each unique
     /// meme's `UIImage` at most once (and at most 4 on the Reroll fast-path).
     static func makeCyclingTimeline(
         memes: [CachedMeme],
@@ -184,8 +184,8 @@ struct MemeTimelineProvider: TimelineProvider {
             return Timeline(entries: [entry], policy: .after(reload))
         }
 
-        let totalEntries = entryCountOverride ?? batchCount
-        let uniqueLimit = min(memes.count, totalEntries)
+        let totalEntries = min(entryCountOverride ?? batchCount, memes.count)   // never the same one twice
+        let uniqueLimit = totalEntries
         var imagesById: [String: UIImage] = [:]
         imagesById.reserveCapacity(uniqueLimit)
         for index in 0..<uniqueLimit {
@@ -198,7 +198,7 @@ struct MemeTimelineProvider: TimelineProvider {
         var entries: [MemeWidgetEntry] = []
         entries.reserveCapacity(totalEntries)
         for index in 0..<totalEntries {
-            let meme = memes[index % memes.count]
+            let meme = memes[index]
             let entryDate = now.addingTimeInterval(Double(index) * slot)
             entries.append(
                 MemeWidgetEntry(

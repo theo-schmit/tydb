@@ -134,11 +134,8 @@ public final class MemeWidgetStore: @unchecked Sendable {
             let ready = cached.filter { $0.id != currentId && hasCachedImage(for: $0.id) }
             guard let next = ready.first else { return nil }
 
-            var reordered = [next] + cached.filter { $0.id != next.id && $0.id != currentId }
-            if let currentId, let cur = cached.first(where: { $0.id == currentId }) {
-                reordered.append(cur)
-            }
-            saveCachedMemes(reordered)
+            // The one just shown is used up: putting it back is what made rerolls loop the same dozen.
+            saveCachedMemes([next] + cached.filter { $0.id != next.id && $0.id != currentId })
             userDefaults.set(next.id, forKey: Self.pinnedMemeKey)
             userDefaults.set(true, forKey: Self.rerollFastPathKey)
             let nextCounter = userDefaults.integer(forKey: Self.rerollCounterKey) + 1

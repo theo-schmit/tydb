@@ -348,7 +348,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             memeID: winner.meme.id
         )
 
-        // Update learned aspect ratios in the batch and rotate the chosen meme to the back.
+        // Update learned aspect ratios in the batch and take the used memes out, so it never loops.
         let updatedBatch = batch.map { item -> CachedMeme in
             if let aspect = learnedAspects[item.id] {
                 return CachedMeme(
@@ -363,18 +363,14 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             return item
         }
 
-        var remaining = updatedBatch.filter { $0.id != winner.meme.id && $0.id != currentId }
+        let remaining = updatedBatch.filter { $0.id != winner.meme.id && $0.id != currentId }
         if remaining.count <= 2 {
             if let refilled = try? await fetchFreshBatch(count: Self.batchCount), !refilled.isEmpty {
                 let refilledOthers = refilled.filter { $0.id != winner.meme.id }
-                store.sharedMemeBatch = refilledOthers + [winner.meme]
+                store.sharedMemeBatch = refilledOthers
                 return PickedMeme(meme: winner.meme, imageVersion: version, lockJPEG: winner.lockJPEG)
             }
         }
-        if let currentId, let cur = updatedBatch.first(where: { $0.id == currentId }) {
-            remaining.append(cur)
-        }
-        remaining.append(winner.meme)
         store.sharedMemeBatch = remaining
         return PickedMeme(meme: winner.meme, imageVersion: version, lockJPEG: winner.lockJPEG)
     }
@@ -401,13 +397,8 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
                 continue
             }
             let version = store.saveLiveActivityImages(lockScreenJPEG: lockJPEG, islandJPEG: islandJPEG, memeID: candidate.id)
-            // Rotate chosen to back of batch so rapid taps never repeat.
-            var remaining = batch.filter { $0.id != candidate.id && $0.id != currentId }
-            if let currentId, let cur = batch.first(where: { $0.id == currentId }) {
-                remaining.append(cur)
-            }
-            remaining.append(candidate)
-            store.sharedMemeBatch = remaining
+            // Used up: `prefetchNextCandidates` gets a new batch when few are left.
+            store.sharedMemeBatch = batch.filter { $0.id != candidate.id && $0.id != currentId }
             return PickedMeme(meme: candidate, imageVersion: version, lockJPEG: lockJPEG)
         }
         return nil

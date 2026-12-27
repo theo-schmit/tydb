@@ -15,7 +15,7 @@ final class SharedWidgetTests: XCTestCase {
     private final class MockServer: @unchecked Sendable {
         private let lock = NSLock()
         private var _version = 1, _skew: TimeInterval = 0, _left: TimeInterval = 3600
-        private var _mode = "shared", _type = "image", _nextType = "image"
+        private var _batch = 0, _mode = "shared", _type = "image", _nextType = "image"
         var version: Int { get { lock.withLock { _version } } set { lock.withLock { _version = newValue } } }
         var skew: TimeInterval { get { lock.withLock { _skew } } set { lock.withLock { _skew = newValue } } }
         var left: TimeInterval { get { lock.withLock { _left } } set { lock.withLock { _left = newValue } } }
@@ -39,7 +39,8 @@ final class SharedWidgetTests: XCTestCase {
                 ["id": id, "title": "Meme \(id)", "mediaType": type, "thumbnailUrl": "https://media.test/\(id).jpg", "url": "https://memes.test/v/\(id)"]
             }
             if path == "/api/widget" {
-                return reply(200, try JSONSerialization.data(withJSONObject: ["items": [item("video", "video")] + (1...12).map { item("b\($0)", "image") }]))
+                let first = lock.withLock { _batch += 12; return _batch - 11 }   // b1...b12, then b13...b24
+                return reply(200, try JSONSerialization.data(withJSONObject: ["items": [item("video", "video")] + (first..<first + 12).map { item("b\($0)", "image") }]))
             }
             if mode == "old" { return reply(404, Data("<html>".utf8)) }
             if path == "/api/widget/reroll", let body, let sent = try JSONSerialization.jsonObject(with: body) as? [String: Int], sent["version"] == version {
@@ -229,6 +230,30 @@ final class SharedWidgetTests: XCTestCase {
         server.mode = "shared"
         let s = await timeline()
         XCTAssertEqual(ids(s), ["m1", "m2"])
+    }
+
+    /// The old loop: rerolls put used memes back in the batch, and fast timelines went round it five times.
+    func testOldServerRerollsNeverRepeatABatch() async {
+        server.mode = "old"
+        var seen = [await timeline().entries[0].meme!.id]
+        for _ in 0..<40 {
+            await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+            let t = await timeline()
+            XCTAssertEqual(Set(ids(t)).count, t.entries.count, "a timeline shows the same meme twice")
+            seen.append(t.entries[0].meme!.id)
+            try? await Task.sleep(for: .milliseconds(30))   // the refill runs in the background
+        }
+        XCTAssertEqual(Set(seen).count, 41, "repeated: \(seen)")
+    }
+
+    func testOneMemeUntilTheServerSaysOtherwise() async {
+        for minute in stride(from: 0.0, to: 60, by: 10) {
+            server.left = 3600 - minute * 60
+            let t = await timeline(at: .now.addingTimeInterval(6))   // past "just received"
+            XCTAssertEqual(ids(t), ["m1", "m2"], "one now, the announced one on the hour, nothing else")
+        }
+        XCTAssertFalse(calls.contains("GET /api/widget"), "the batch is never loaded")
+        XCTAssertTrue(store.loadCachedMemes().isEmpty)
     }
 
     func testFirstRunWithoutConnectionTriesAgainSoon() async {
