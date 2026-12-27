@@ -178,3 +178,45 @@ final class NativeReviewTests: XCTestCase {
         XCTAssertEqual(page.libraryCount, 3)
     }
 }
+
+@MainActor
+final class LikeStoreTests: XCTestCase {
+    private final class Server: FeedSource, @unchecked Sendable {
+        var refuses = false, likes = 4, asked: [Bool] = []
+        func page(_ r: FeedPageRequest) async throws -> FeedPage { FeedPage(items: []) }
+        func topics() async throws -> [Topic] { [] }
+        func item(id: String) async throws -> FeedItem? { nil }
+        func flag(_ item: FeedItem, name: String?) async throws {}
+        @MainActor func like(_ id: String, _ liked: Bool) async throws -> Int {
+            asked.append(liked)
+            try await Task.sleep(for: .milliseconds(50))
+            if refuses { throw URLError(.badServerResponse) }
+            likes += liked ? 1 : -1
+            return likes
+        }
+    }
+    private let item = FeedItem(id: "7", mediaType: .image, fileName: "", likes: 4, url: URL(string: "about:blank")!)
+
+    func testLikesAreRememberedAndCounted() async throws {
+        let d = try XCTUnwrap(UserDefaults(suiteName: "likes-test"))
+        d.removePersistentDomain(forName: "likes-test")
+        let s = LikeStore(defaults: d), server = Server()
+        XCTAssertEqual(s.count("7", loaded: 4), 4)
+        s.toggle(item, source: server)
+        XCTAssertTrue(s.isLiked("7"))
+        XCTAssertEqual(s.count("7", loaded: 4), 5, "at once")
+        XCTAssertTrue(LikeStore(defaults: d).isLiked("7"), "remembered")
+        try await Task.sleep(for: .milliseconds(20))
+        s.toggle(item, source: server); s.toggle(item, source: server); s.toggle(item, source: server)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(server.asked, [true, false], "the last tap wins")
+        XCTAssertFalse(s.isLiked("7"))
+        XCTAssertEqual(s.count("7", loaded: 4), 4)
+        server.refuses = true
+        s.toggle(item, source: server)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(s.isLiked("7"), "taken back")
+        XCTAssertEqual(s.count("7", loaded: 4), 4)
+        XCTAssertFalse(LikeStore(defaults: d).isLiked("7"))
+    }
+}

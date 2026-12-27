@@ -74,6 +74,11 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         actions.toggleGrid = { [weak self] in self.map { $0.setGrid(!$0.headerState.isGrid) } }
         actions.openSideLane = { [weak self] in self?.openSideLane() }
         actions.share = { [weak self] in self?.share($0) }
+        actions.like = { [weak self] item in
+            guard let self else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            LikeStore.shared.toggle(item, source: self.store.source)
+        }
         actions.flag = { [weak self] in self?.flag($0) }
         actions.save = { SaveManager.shared.enqueue(url: $0.url, fileName: $0.fileName) }
         actions.enterReview = { [weak self] in self?.enterReview() }

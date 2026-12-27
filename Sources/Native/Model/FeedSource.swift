@@ -10,6 +10,8 @@ public protocol FeedSource: Sendable {
     func item(id: String) async throws -> FeedItem?
     /// Flag for review, with the saved sharer name when there is one.
     func flag(_ item: FeedItem, name: String?) async throws
+    /// Like, or take it back; the new count.
+    func like(_ id: String, _ liked: Bool) async throws -> Int
     /// The review queue's topics.
     func reviewTopics() async throws -> [Topic]
     /// Keep or delete a flagged meme, or undo that; undoing a keep hands back the receipt it gave.
@@ -17,6 +19,7 @@ public protocol FeedSource: Sendable {
 }
 
 public extension FeedSource {
+    func like(_ id: String, _ liked: Bool) async throws -> Int { throw URLError(.unsupportedURL) }
     func reviewTopics() async throws -> [Topic] { [] }
     func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt { throw URLError(.unsupportedURL) }
 }
@@ -47,6 +50,7 @@ struct ReviewSource: FeedSource {
 /// The live site. If its feed API is ever missing (404), the main feed falls back to `/api/search?q=` (the Discord
 /// bot's); links, flags and review fail visibly. `/api/review` and `library: review` are on the website branch
 /// `estudio/native-review-api`: until that is deployed, review mode says it is not available.
+/// `/api/like`, `likes` and the Top topic are on `estudio/likes`: until then there is no heart and no Top.
 public struct LiveFeedSource: FeedSource {
     public var base: URL = TyDBSite.origin
     public var session: URLSession = TyDBSite.session
@@ -77,6 +81,18 @@ public struct LiveFeedSource: FeedSource {
         if (resp as? HTTPURLResponse)?.statusCode == 404 { return Self.fallbackTopics }
         try Self.check(resp)
         return try Self.decoder.decode([Topic].self, from: data)
+    }
+
+    public func like(_ id: String, _ liked: Bool) async throws -> Int {
+        struct Body: Encodable { var id: String, liked: Bool }
+        struct Answer: Decodable { var likes: Int }
+        var r = URLRequest(url: URL(string: "/api/like", relativeTo: base)!.absoluteURL, timeoutInterval: 12)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONEncoder().encode(Body(id: id, liked: liked))
+        let (data, resp) = try await session.data(for: r)
+        try Self.check(resp)
+        return try Self.decoder.decode(Answer.self, from: data).likes
     }
 
     public func reviewTopics() async throws -> [Topic] {

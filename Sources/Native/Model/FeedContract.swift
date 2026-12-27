@@ -59,6 +59,8 @@ public struct FeedActions {
     public var toggleGrid: () -> Void = {}
     public var openSideLane: () -> Void = {}
     public var flag: (FeedItem) -> Void = { _ in }
+    /// The heart, on or off.
+    public var like: (FeedItem) -> Void = { _ in }
     public var share: (FeedItem) -> Void = { _ in }
     public var save: (FeedItem) -> Void = { _ in }
     public var openMenu: () -> Void = {}

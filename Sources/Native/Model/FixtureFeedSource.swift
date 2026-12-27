@@ -21,6 +21,7 @@ public struct FixtureFeedSource: FeedSource {
                         title: "Fixture \(lane) #\(n)", description: "Test item \(n) in the **\(lane)** lane (\(name)). See https://example.com/\(n) for more." + String(repeating: " A longer line, so that the open caption has something to scroll through.", count: n % 3 == 0 ? 12 : 0),
                         transcript: n % 2 == 0 ? "Hello there" : nil, transcriptOriginal: n % 2 == 0 ? "Hola" : nil, transcriptLanguage: n % 2 == 0 ? "Spanish" : nil,
                         songTitle: "Song \(n)", songArtist: "Artist", dateUploaded: "2026-03-07T12:08:10.251Z",
+                        likes: lane == "topictop" ? max(0, 5 - n) : n % 3,
                         url: url, thumbnail: nil)
     }
 
@@ -71,8 +72,13 @@ public struct FixtureFeedSource: FeedSource {
 
     public func flag(_ item: FeedItem, name: String?) async throws {}
 
+    public func like(_ id: String, _ liked: Bool) async throws -> Int {
+        let had = try await item(id: id)?.likes ?? 0
+        return had + (liked ? 1 : 0)
+    }
+
     public func topics() async throws -> [Topic] {
-        ["Latest", "Cats", "Family Guy", "Spongebob", "Minecraft", "Anime"].map { Topic(id: $0.lowercased().replacingOccurrences(of: " ", with: "-"), label: $0) }
+        ["Top", "Latest", "Cats", "Family Guy", "Spongebob", "Minecraft", "Anime"].map { Topic(id: $0.lowercased().replacingOccurrences(of: " ", with: "-"), label: $0) }
     }
 }
 
