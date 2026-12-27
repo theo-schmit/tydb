@@ -17,6 +17,8 @@ public final class ItemPlayback {
     public var isScrubbing = false
     public var currentTime: Double = 0
     public var duration: Double = 0
+    /// Where the media itself is drawn (aspect-fitted), in page coordinates. Captions that sit under the media follow it.
+    public var mediaRect: CGRect = .zero
     public init(item: FeedItem) { self.item = item }
 }
 
@@ -44,6 +46,23 @@ public struct FeedActions {
     public init() {}
 }
 
+/// Where a chrome style wants the media in normal mode (immersive is always the full page).
+public struct MediaPlacement: Equatable, Sendable {
+    /// The media is aspect-fitted into this box, in page coordinates.
+    public var box: CGRect
+    /// Fit against the top of the box (the site's layout) instead of centered.
+    public var alignTop = false
+    public var cornerRadius: CGFloat = 0
+    /// Player controls sit inside the media's bottom edge (the site) instead of along the bottom of the page.
+    public var controlsInMedia = false
+    public init(box: CGRect, alignTop: Bool = false, cornerRadius: CGFloat = 0, controlsInMedia: Bool = false) {
+        self.box = box; self.alignTop = alignTop; self.cornerRadius = cornerRadius; self.controlsInMedia = controlsInMedia
+    }
+}
+
+/// What the feed shows when it has no item to show.
+public enum FeedStatus: Equatable, Sendable { case loading, empty, error(String) }
+
 /// Where the engine asks for chrome. Implemented by the UI worker (UI/ChromeFactory.swift).
 @MainActor
 public protocol FeedChrome {
@@ -51,4 +70,20 @@ public protocol FeedChrome {
     func itemOverlay(item: FeedItem, playback: ItemPlayback, actions: FeedActions) -> AnyView
     /// Drawn once at the top of the feed (hidden in immersive mode by the engine).
     func header(state: FeedHeaderState, actions: FeedActions) -> AnyView
+    func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement
+    /// Full-page view while there is nothing to show; `retry` reloads.
+    func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView
+}
+
+public extension FeedChrome {
+    func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement {
+        MediaPlacement(box: CGRect(origin: .zero, size: size))
+    }
+    func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView {
+        switch status {
+        case .loading: AnyView(ProgressView().tint(.white))
+        case .empty: AnyView(Text("Nothing here").foregroundStyle(.secondary))
+        case .error(let message): AnyView(VStack(spacing: 12) { Text(message); Button("Try again", action: retry) }.foregroundStyle(.white))
+        }
+    }
 }
