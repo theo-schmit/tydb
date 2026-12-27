@@ -337,15 +337,15 @@ final class NativeFeelUITests: NativeUITestCase {
 
     func testSwipeBackToRandomFromATopicOpenedDirectly() {
         launchNative()
-        tap("chrome.topics"); tap("chrome.tag.Latest")
-        wait("the topic is the whole feed") { $0["active"] == "ftopiclatest-0" && $0["depth"] == "0" && $0["anchor"] == "Latest" && $0["playing"] == "1" }
+        tap("chrome.topics"); tap("chrome.tag.Top")
+        wait("the topic is the whole feed") { $0["active"] == "ftopictop-0" && $0["depth"] == "0" && $0["anchor"] == "Top" && $0["playing"] == "1" }
         swipe(0, -0.3)
         wait("further down it") { $0["index"] == "1" && $0["playing"] == "1" }
         swipe(0.4, 0)
         wait("Random is to the left") { $0["active"]!.hasPrefix("fmain-") && $0["anchor"] == "-" && $0["depth"] == "0" && $0["playing"] == "1" }
         gone("chrome.anchorLabel")
         swipe(-0.4, 0)
-        wait("and the topic where it was left") { $0["active"] == "ftopiclatest-1" && $0["depth"] == "1" && $0["anchor"] == "Latest" && $0["playing"] == "1" }
-        XCTAssertEqual(find("chrome.anchorLabel").label, "Latest")
+        wait("and the topic where it was left") { $0["active"] == "ftopictop-1" && $0["depth"] == "1" && $0["anchor"] == "Top" && $0["playing"] == "1" }
+        XCTAssertEqual(find("chrome.anchorLabel").label, "Top")
     }
 }

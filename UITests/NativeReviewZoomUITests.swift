@@ -114,4 +114,39 @@ final class NativeReviewZoomUITests: NativeUITestCase {
         swipe(0, 0.5)
         wait("and up again") { $0["index"] == "3" }
     }
+
+    func testLikesAndTheTopTopic() {
+        launchNative(["-tydbLikedIDs", "()"])     // nothing liked yet
+        shot("like-0")
+        XCTAssertEqual(find("chrome.like").value as? String, "0 likes")
+        tap("chrome.like")
+        XCTAssertEqual(find("chrome.like").value as? String, "1 like")
+        XCTAssertTrue(find("chrome.like").isSelected)
+        shot("like-1")
+        swipe(0, -0.5)
+        wait("next") { $0["active"] == "fmain-1" }
+        swipe(0, 0.5)
+        wait("and back") { $0["active"] == "fmain-0" }
+        XCTAssertEqual(find("chrome.like").value as? String, "1 like")
+        mediaCenter().press(forDuration: 0.6)
+        wait("immersive") { $0["immersive"] == "1" }
+        sleep(1)
+        shot("like-2-immersive")
+        mediaCenter().press(forDuration: 0.6)
+        wait("normal") { $0["immersive"] == "0" }
+
+        tap("chrome.topics")
+        sleep(1)
+        let random = find("chrome.tag.Random").frame, top = find("chrome.tag.Top").frame
+        XCTAssertGreaterThan(top.minX, random.maxX)
+        XCTAssertLessThan(top.minX - random.maxX, 30, "right beside Random")
+        shot("like-3-start")
+        tap("chrome.tag.Top")
+        wait("the top feed") { $0["anchor"] == "Top" && $0["active"] == "ftopictop-0" }
+        sleep(1)
+        XCTAssertEqual(find("chrome.like").value as? String, "5 likes")
+        shot("like-4-top")
+        swipe(0.6, 0)
+        wait("Random is to the left") { $0["anchor"] == "-" }
+    }
 }

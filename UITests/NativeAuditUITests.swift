@@ -92,16 +92,16 @@ final class NativeAuditUITests: NativeUITestCase {
         tap("chrome.splashDown")
         wait("plays again") { $0["playing"] == "1" && $0["active"] == "fmain-0" }
 
-        tap("chrome.topics"); tap("chrome.tag.Latest")
-        wait("the topic opens on its first meme") { $0["active"] == "ftopiclatest-0" && $0["playing"] == "1" && $0["depth"] == "0" }
-        XCTAssertEqual(find("chrome.anchorLabel").label, "Latest")
+        tap("chrome.topics"); tap("chrome.tag.Top")
+        wait("the topic opens on its first meme") { $0["active"] == "ftopictop-0" && $0["playing"] == "1" && $0["depth"] == "0" }
+        XCTAssertEqual(find("chrome.anchorLabel").label, "Top")
         shot("topic")
         tap("chrome.random")
         wait("random leaves a topic") { $0["active"]!.hasPrefix("fmain-") && $0["playing"] == "1" && $0["depth"] == "0" && $0["anchor"] == "-" }
 
         // The tags run off to the right.
         tap("chrome.topics"); _ = find("chrome.wordmark")
-        let latest = find("chrome.tag.Latest").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let latest = find("chrome.tag.Top").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         latest.press(forDuration: 0.05, thenDragTo: latest.withOffset(CGVector(dx: -230, dy: 0)))
         tap("chrome.tag.Family Guy")
         wait("a tag further along") { $0["active"] == "ftopicfamilyguy-0" && $0["playing"] == "1" }

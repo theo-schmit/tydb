@@ -514,7 +514,7 @@ final class NativeEnginePlaybackTests: XCTestCase {
                 XCTAssertEqual(try XCTUnwrap(tops().first), try XCTUnwrap(rest.first), accuracy: 0.01)
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTAssertEqual(tops(), rest)
+            XCTAssertEqual(Array(tops().prefix(rest.count)), rest)      // a lane's title below may add its own
         }
     }
 

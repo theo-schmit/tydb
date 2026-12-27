@@ -16,6 +16,8 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
     public var songArtist: String?
     /// ISO 8601, as the site's JSON has it.
     public var dateUploaded: String?
+    /// How many readers like it; nil from a server that does not count, and then there is no heart.
+    public var likes: Int?
     /// Why the content check flagged it, and who reported it by name: shown in review mode.
     public var auditReason: String?
     public var flaggedBy: [String]?
@@ -33,12 +35,12 @@ public struct FeedItem: Codable, Hashable, Sendable, Identifiable {
 
     public init(id: String, mediaType: MediaType, fileName: String, title: String? = nil, description: String? = nil,
                 transcript: String? = nil, transcriptOriginal: String? = nil, transcriptLanguage: String? = nil,
-                songTitle: String? = nil, songArtist: String? = nil, dateUploaded: String? = nil,
+                songTitle: String? = nil, songArtist: String? = nil, dateUploaded: String? = nil, likes: Int? = nil,
                 auditReason: String? = nil, flaggedBy: [String]? = nil, url: URL, thumbnail: URL? = nil) {
         self.id = id; self.mediaType = mediaType; self.fileName = fileName; self.title = title
         self.description = description; self.transcript = transcript; self.transcriptOriginal = transcriptOriginal
         self.transcriptLanguage = transcriptLanguage; self.songTitle = songTitle; self.songArtist = songArtist; self.dateUploaded = dateUploaded
-        self.auditReason = auditReason; self.flaggedBy = flaggedBy; self.url = url; self.thumbnail = thumbnail
+        self.likes = likes; self.auditReason = auditReason; self.flaggedBy = flaggedBy; self.url = url; self.thumbnail = thumbnail
     }
 }
 

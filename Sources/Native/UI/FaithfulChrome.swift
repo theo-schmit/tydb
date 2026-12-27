@@ -122,6 +122,8 @@ enum SiteIcon {
     static let clock = "M10 5V10L13.333 11.667M18.333 10C18.333 14.602 14.602 18.333 10 18.333C5.398 18.333 1.667 14.602 1.667 10C1.667 5.398 5.398 1.667 10 1.667C14.602 1.667 18.333 5.398 18.333 10Z"
     static let diceBox = "M18 3.75H6C4.757 3.75 3.75 4.757 3.75 6V18C3.75 19.243 4.757 20.25 6 20.25H18C19.243 20.25 20.25 19.243 20.25 18V6C20.25 4.757 19.243 3.75 18 3.75Z"
     static let chevronDown = "M6 9L12 15L18 9"
+    // Feather's heart, as in media-actions.tsx.
+    static let heart = "M20.84 4.61C20.33 4.1 19.72 3.69 19.06 3.42C18.39 3.14 17.67 3 16.95 3C16.23 3 15.51 3.14 14.84 3.42C14.18 3.69 13.57 4.1 13.06 4.61L12 5.67L10.94 4.61C9.91 3.58 8.51 3 7.05 3C5.59 3 4.19 3.58 3.16 4.61C2.13 5.64 1.55 7.04 1.55 8.5C1.55 9.96 2.13 11.36 3.16 12.39L4.22 13.45L12 21.23L19.78 13.45L20.84 12.39C21.35 11.88 21.76 11.27 22.03 10.61C22.31 9.94 22.45 9.22 22.45 8.5C22.45 7.78 22.31 7.06 22.03 6.39C21.76 5.73 21.35 5.12 20.84 4.61Z"
     // review-actions.tsx's robot, 24pt canvas.
     static let robot = "M6 8H18C19.1046 8 20 8.89543 20 10V18C20 19.1046 19.1046 20 18 20H6C4.89543 20 4 19.1046 4 18V10C4 8.89543 4.89543 8 6 8ZM8 4H12V8M2 14H4M20 14H22M9 13V15M15 13V15"
 }
@@ -136,6 +138,16 @@ struct SiteGlyph: View {
         SVGPath(d: d, box: box)
             .stroke(style: StrokeStyle(lineWidth: weight * size / box, lineCap: .round, lineJoin: .round))
             .frame(width: size, height: size)
+    }
+}
+
+struct HeartGlyph: View {
+    var filled = true
+    var body: some View {
+        ZStack {
+            if filled { SVGPath(d: SiteIcon.heart, box: 24).fill().frame(width: 20.3, height: 20.3) }
+            SiteGlyph(d: SiteIcon.heart, box: 24, weight: 1.8, size: 20.3)
+        }
     }
 }
 
@@ -168,6 +180,7 @@ private struct LaneTitles: View {
                 Text(t.text).font(Inter.bold(14)).foregroundStyle(.white.opacity(0.4)).lineLimit(1)
                     .contentShape(Rectangle()).chromeTarget(!state.isReview)
                     .onLongPressGesture(minimumDuration: ReviewHold.seconds, maximumDistance: ReviewHold.slop, perform: onHold)
+                    .accessibilityElement().accessibilityLabel(t.text).accessibilityAddTraits(.isHeader)
                     .frame(maxWidth: .infinity).frame(height: 20).padding(.top, 10)
                     .accessibilityIdentifier("chrome.anchorLabel")
                     .offset(x: t.x)
@@ -382,12 +395,12 @@ struct FaithfulSplash: View {
                         HStack(spacing: 20) {
                             tag("Random", icon: AnyView(DiceGlyph())) { actions.openFeed(nil) }
                             ForEach(state.topics) { t in
-                                tag(t.label, icon: t.id == "latest" ? AnyView(SiteGlyph(d: SiteIcon.clock, box: 20, weight: 1.75, size: 20)) : nil) {
+                                tag(t.label, icon: icon(t.id)) {
                                     actions.openFeed(FeedAnchor(kind: .topic, key: t.id, label: t.label))
                                 }
                             }
                         }
-                        // Random and Latest centred, the rest running off to the right.
+                        // Random and the first topic (Top) centred, the rest running off to the right.
                         .padding(.horizontal, max(0, geo.size.width / 2 - 133))
                     }
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.23),
@@ -410,6 +423,14 @@ struct FaithfulSplash: View {
         .onChange(of: playback.isActive, initial: true) { _, on in
             if on { withAnimation(.easeInOut(duration: 0.6).repeatForever().delay(1.4)) { nudge = true } }
             else { withAnimation(.linear(duration: 0)) { nudge = false }; searching = false }
+        }
+    }
+
+    private func icon(_ topic: String) -> AnyView? {
+        switch topic {
+        case "top": AnyView(HeartGlyph())
+        case "latest": AnyView(SiteGlyph(d: SiteIcon.clock, box: 20, weight: 1.75, size: 20))
+        default: nil
         }
     }
 
@@ -440,6 +461,7 @@ struct FaithfulItemOverlay: View {
     @State private var showOriginal = false
     @State private var confirmed: String?
     private var flags = FlagStore.shared
+    private var likes = LikeStore.shared
     private var review = ReviewStore.shared
 
     init(item: FeedItem, playback: ItemPlayback, actions: FeedActions) { self.item = item; self.playback = playback; self.actions = actions }
@@ -481,7 +503,7 @@ struct FaithfulItemOverlay: View {
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 if actions.vote != nil { voteRow(compact: true).padding(.trailing, 6) } else { flagButton }
-                saveButton; shareButton
+                saveButton; shareButton; likeButton
             }
             .padding(.trailing, -7).chromeTarget()
         }
@@ -564,6 +586,25 @@ struct FaithfulItemOverlay: View {
         actionButton(id: "chrome.share", label: "Share", lit: false) { actions.share(item) } icon: { SiteGlyph(d: SiteIcon.share) }
     }
 
+    /// Past a hairline, the heart and its count (media-actions.tsx LikeButton). The number is part of the button, with
+    /// room for two digits so that the row holds still. Not in review mode, where the row is for deciding what stays.
+    @ViewBuilder private var likeButton: some View {
+        if let loaded = item.likes, actions.vote == nil {
+            let liked = likes.isLiked(item.id), n = likes.count(item.id, loaded: loaded)
+            Rectangle().fill(.white.opacity(0.2)).frame(width: 1, height: 16).padding(.horizontal, 4).accessibilityHidden(true)
+            Button { actions.like(item) } label: {
+                HStack(spacing: 0) {
+                    HeartGlyph(filled: liked).frame(width: 40, height: 44)
+                    Text("\(n)").font(Inter.regular(14)).monospacedDigit().frame(minWidth: 18, alignment: .leading)
+                }
+                .foregroundStyle(.white.opacity(liked ? 1 : 0.6)).padding(.trailing, 11).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Like").accessibilityValue(n == 1 ? "1 like" : "\(n) likes")
+            .accessibilityAddTraits(liked ? [.isSelected, .isToggle] : .isToggle).accessibilityIdentifier("chrome.like")
+        }
+    }
+
     private var band: some View {
         ScrollView {
             meta
@@ -607,6 +648,7 @@ struct FaithfulItemOverlay: View {
                     } icon: { SiteGlyph(d: confirmed == "link" ? SiteIcon.check : SiteIcon.link) }
                     saveButton
                     shareButton
+                    likeButton
                 }
                 .padding(.trailing, -11)
             }
