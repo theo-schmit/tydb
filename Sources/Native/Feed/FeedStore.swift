@@ -36,6 +36,16 @@ final class FeedStore {
     private var relatedLoading: Set<String> = []
     private(set) var topics: [Topic] = []
     var onChange: () -> Void = {}
+    /// Why the current lane has nothing to show, if loading it failed. Retried in the background while set.
+    private(set) var failure: String?
+    static let retryDelay: Duration = .seconds(2)
+
+    /// What to show in place of an item; nil when there is one.
+    var status: FeedStatus? {
+        guard current == nil else { return nil }
+        if let failure { return .error(failure) }
+        return lane.end ? .empty : .loading
+    }
 
     init(source: any FeedSource) { self.source = source }
 
@@ -64,6 +74,21 @@ final class FeedStore {
               lanes[depth + 1].seed?.id == current?.id else { return nil }
         return lanes[depth + 1]
     }
+
+    /// The item after the next one, so its player is already buffering when a fast second swipe gets there.
+    var afterNext: FeedItem? { lane.items[safe: lane.activeIndex + 2] }
+
+    /// Show one item now (an opened link); what follows is related to it.
+    func show(_ item: FeedItem) {
+        var l = Lane(anchor: .related(to: item), items: [item])
+        l.generation = lanes[0].generation + 1
+        lanes = [l]
+        depth = 0
+        onChange()
+        ensureLoaded()
+    }
+
+    func retry() { failure = nil; onChange(); load(depth) }
 
     func commit(_ dir: PageDirection) {
         switch dir {
@@ -120,7 +145,8 @@ final class FeedStore {
     }
 
     /// Seen-list paging like the site: everything in this lane and the lanes to its left.
-    private func seen(through d: Int) -> [String] { lanes[...d].flatMap { $0.items.map(\.id) } }
+    /// The API takes at most 2000 ids; past that the oldest may come round again.
+    private func seen(through d: Int) -> [String] { Array(lanes[...d].flatMap { $0.items.map(\.id) }.suffix(2000)) }
 
     private func load(_ d: Int) {
         guard d < lanes.count, !lanes[d].loading, !lanes[d].end else { return }
@@ -129,10 +155,18 @@ final class FeedStore {
         let req = FeedPageRequest(anchor: l.anchor, seed: seed, seen: seen(through: d), anchorSpent: l.anchorSpent, from: l.from)
         let generation = l.generation
         Task { [weak self, source] in
-            let page = try? await source.page(req)
+            let result: Result<FeedPage, any Error>
+            do { result = .success(try await source.page(req)) } catch { result = .failure(error) }
             guard let self, d < self.lanes.count, self.lanes[d].generation == generation else { return }
             self.lanes[d].loading = false
-            guard let page else { return }
+            guard case .success(let page) = result else {
+                self.failure = "Couldn't reach tyDB."
+                self.onChange()
+                try? await Task.sleep(for: Self.retryDelay)
+                if d == self.depth, d < self.lanes.count, self.lanes[d].generation == generation { self.ensureLoaded() }
+                return
+            }
+            self.failure = nil
             let have = Set(self.lanes[d].items.map(\.id))
             self.lanes[d].items += page.items.filter { !have.contains($0.id) }
             self.lanes[d].anchorSpent = page.anchorSpent
@@ -152,7 +186,12 @@ final class FeedStore {
             let page = try? await source.page(req)
             guard let self else { return }
             self.relatedLoading.remove(item.id)
-            guard let page, !page.items.isEmpty else { return }
+            guard let page else {
+                try? await Task.sleep(for: Self.retryDelay)
+                if self.current?.id == item.id { self.ensureLoaded() }
+                return
+            }
+            guard !page.items.isEmpty else { return }
             self.related[item.id] = Lane(anchor: anchor, items: page.items, anchorSpent: page.anchorSpent, from: page.from, end: page.end)
             self.onChange()
         }

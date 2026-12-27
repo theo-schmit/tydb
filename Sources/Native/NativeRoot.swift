@@ -10,11 +10,12 @@ struct NativeRoot: View {
     init() { PlaybackCoordinator.configureAudioSessionOnce() }
 
     var body: some View {
-        Group {
+        ZStack {
             if Self.isUnitTestHost {
                 Color.black   // the unit tests build their own pagers; the host app stays idle
             } else {
-                FeedPager(link: link)
+                FeedPager(link: link, style: NativeSettings.shared.chromeStyle)
+                SaveOverlay().frame(maxHeight: .infinity, alignment: .top)
             }
         }
         .ignoresSafeArea()
@@ -37,13 +38,22 @@ final class PagerLink {
 
 struct FeedPager: UIViewControllerRepresentable {
     let link: PagerLink
+    let style: ChromeStyle
 
     func makeUIViewController(context: Context) -> PagerViewController {
         let source: any FeedSource = NativeSettings.shared.useFixtures ? FixtureFeedSource() : LiveFeedSource()
-        let vc = PagerViewController(source: source, chrome: ChromeFactory.make(NativeSettings.shared.chromeStyle))
+        let vc = PagerViewController(source: source, chrome: ChromeFactory.make(style))
+        context.coordinator.style = style
         link.pager = vc
         return vc
     }
 
-    func updateUIViewController(_ vc: PagerViewController, context: Context) {}
+    final class Shown { var style: ChromeStyle? }
+    func makeCoordinator() -> Shown { Shown() }
+
+    func updateUIViewController(_ vc: PagerViewController, context: Context) {
+        guard context.coordinator.style != style else { return }
+        context.coordinator.style = style
+        vc.setChrome(ChromeFactory.make(style))
+    }
 }

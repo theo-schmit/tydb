@@ -102,8 +102,19 @@ final class PlayerControls: UIView {
     let remaining = UILabel()
     let mute = IconButton(symbol: "speaker.wave.2.fill", id: "engineMute", label: "Mute")
     let fullscreen = IconButton(symbol: "arrow.up.left.and.arrow.down.right", id: "engineFullscreen", label: "Fullscreen")
-    let pauseIcon = UIImageView(image: UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .semibold)))
+    let pauseIcon = PlayerControls.centerIcon("pause.fill")
+    private let skipBack = PlayerControls.centerIcon("gobackward.5"), skipForward = PlayerControls.centerIcon("goforward.5")
     private let isVideo: Bool
+
+    private static func centerIcon(_ symbol: String) -> UIImageView {
+        let v = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)))
+        v.tintColor = .white
+        v.layer.shadowColor = UIColor.black.cgColor
+        v.layer.shadowOpacity = 0.4
+        v.layer.shadowRadius = 6
+        v.layer.shadowOffset = .zero
+        return v
+    }
 
     init(isVideo: Bool) {
         self.isVideo = isVideo
@@ -116,16 +127,13 @@ final class PlayerControls: UIView {
         remaining.layer.shadowOpacity = 0.45
         remaining.layer.shadowRadius = 3
         remaining.layer.shadowOffset = .zero
-        pauseIcon.tintColor = UIColor.white.withAlphaComponent(0.9)
         pauseIcon.isHidden = true
         pauseIcon.accessibilityIdentifier = "enginePauseIcon"
         pauseIcon.isAccessibilityElement = true
         pauseIcon.accessibilityLabel = "Paused"
-        pauseIcon.layer.shadowColor = UIColor.black.cgColor
-        pauseIcon.layer.shadowOpacity = 0.4
-        pauseIcon.layer.shadowRadius = 6
-        pauseIcon.layer.shadowOffset = .zero
-        for v in [progress, remaining, mute, fullscreen, pauseIcon] as [UIView] { addSubview(v) }
+        for v in [progress, remaining, mute, fullscreen, pauseIcon, skipBack, skipForward] as [UIView] { addSubview(v) }
+        skipBack.alpha = 0
+        skipForward.alpha = 0
         progress.isHidden = !isVideo
         remaining.isHidden = !isVideo
         mute.isHidden = !isVideo
@@ -136,23 +144,37 @@ final class PlayerControls: UIView {
     /// Only the controls themselves take touches; the rest of the page passes through to the page's gestures.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let v = super.hitTest(point, with: event)
-        return v === self || v === pauseIcon ? nil : v
+        return v is UIControl ? v : nil
     }
+
+    /// Time and buttons in a row, the progress bar full width under it.
+    static let height: CGFloat = 54
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let inset = safeAreaInsets
-        let b = bounds
-        let rowY = b.height - max(inset.bottom, 8) - 36
-        fullscreen.frame = CGRect(x: b.width - 8 - 36, y: rowY, width: 36, height: 36)
+        let b = bounds, bottom = b.height - safeAreaInsets.bottom
+        let bar: CGFloat = 24, row: CGFloat = 32
+        progress.frame = CGRect(x: 12, y: bottom - bar, width: max(0, b.width - 24), height: bar)
+        let y = isVideo ? bottom - Self.height + 2 : bottom - row - 4
+        fullscreen.frame = CGRect(x: b.width - 4 - 36, y: y, width: 36, height: row)
         mute.frame = fullscreen.frame.offsetBy(dx: -36, dy: 0)
-        let labelW: CGFloat = 40
-        let right = isVideo ? mute.frame.minX : fullscreen.frame.minX
-        remaining.frame = CGRect(x: right - labelW, y: rowY, width: labelW, height: 36)
-        remaining.textAlignment = .right
-        progress.frame = CGRect(x: 14, y: rowY + 4, width: max(0, remaining.frame.minX - 8 - 14), height: 28)
+        remaining.frame = CGRect(x: 12, y: y, width: 60, height: row)
         pauseIcon.sizeToFit()
         pauseIcon.center = CGPoint(x: b.midX, y: b.midY)
+        for (icon, x) in [(skipBack, 1.0 / 6), (skipForward, 5.0 / 6)] {
+            icon.sizeToFit()
+            icon.center = CGPoint(x: b.width * x, y: b.midY)
+        }
+    }
+
+    /// Brief ±5 s mark on the side that was double-tapped.
+    func flashSkip(forward: Bool) {
+        let icon = forward ? skipForward : skipBack
+        icon.layer.removeAllAnimations()
+        icon.alpha = 1
+        icon.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+        UIView.animate(withDuration: 0.2, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0, options: .allowUserInteraction) { icon.transform = .identity }
+        UIView.animate(withDuration: 0.25, delay: 0.35, options: [.allowUserInteraction, .beginFromCurrentState]) { icon.alpha = 0 }
     }
 
     func update(current: Double, duration: Double) {
@@ -173,5 +195,11 @@ final class PlayerControls: UIView {
         fullscreen.accessibilityValue = on ? "on" : "off"
     }
 
-    func setPaused(_ paused: Bool) { pauseIcon.isHidden = !paused }
+    func setPaused(_ paused: Bool) {
+        guard pauseIcon.isHidden == paused else { return }
+        pauseIcon.isHidden = !paused
+        guard paused else { return }
+        pauseIcon.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.pauseIcon.transform = .identity }
+    }
 }

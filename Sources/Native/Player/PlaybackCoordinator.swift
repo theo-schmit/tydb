@@ -13,12 +13,12 @@ import UIKit
 
 @MainActor
 final class PlaybackCoordinator {
-    /// Current + the three swipe targets (avfoundation-playback §1.1). In a branch there can be four neighbours; the
-    /// one in the direction of a drag is bound when the axis locks (see `prepare`).
-    static let poolSize = 4
+    /// Current, its four neighbours, and the one after next: every page a swipe can reveal is already bound and
+    /// buffering (avfoundation-playback §1.1 suggests 4; paused, buffered players are cheap and "never late" wins).
+    static let poolSize = 6
 
     final class Slot {
-        let player = AVPlayer()
+        var player = AVPlayer()
         var item: FeedItem?
         var lastUsed: CFTimeInterval = 0
         var observations: [NSKeyValueObservation] = []
@@ -30,6 +30,8 @@ final class PlaybackCoordinator {
     /// Tap-to-pause. Cleared whenever another item becomes active.
     private(set) var userPaused = false
     private var suspended = false
+    private var scrubbing = false
+    private var lastRecovery: CFTimeInterval = 0
     private var playbacks: [String: ItemPlayback] = [:]
     private var link: CADisplayLink?
     private var lastPublished: CFTimeInterval = 0
@@ -41,6 +43,7 @@ final class PlaybackCoordinator {
 
     // Seek coalescing (Apple QA1820): one seek in flight, the latest request chases it.
     private var seeking = false
+    private var seekToken = 0
     private var chaseTime: Double = 0
     private var chaseTolerance: CMTime = .zero
     /// The tolerance of the last seek issued, for the A/V sync test.
@@ -49,18 +52,54 @@ final class PlaybackCoordinator {
 
     init() {
         slots = (0..<Self.poolSize).map { _ in Slot() }
-        for slot in slots {
-            slot.player.actionAtItemEnd = .none     // loop in place: rate stays 1, `loop` seeks back to 0
-            slot.player.isMuted = NativeSettings.shared.isMuted
-            slot.player.preventsDisplaySleepDuringVideoPlayback = true
-            slot.observations.append(slot.player.observe(\.rate, options: [.new]) { [weak self] _, _ in
-                Task { @MainActor in self?.recordPlaying() }
-            })
-        }
-        NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
+        slots.forEach(configure)
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] n in
             let item = n.object as? AVPlayerItem
             MainActor.assumeIsolated { self?.loop(item) }
         }
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            let began = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if began { self.suspend() } else {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    if UIApplication.shared.applicationState == .active { self.resume() }
+                }
+            }
+        }
+        // Headphones pulled out: pause, as iOS apps do, and show it as paused.
+        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+            guard (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { if let self, !self.userPaused { self.togglePause() } }
+        }
+        // The media daemon restarted: every AVPlayer is dead and has to be made again.
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rebuildPlayers() }
+        }
+    }
+
+    private func configure(_ slot: Slot) {
+        slot.player.actionAtItemEnd = .none     // loop in place: rate stays 1, `loop` seeks back to 0
+        slot.player.isMuted = NativeSettings.shared.isMuted
+        slot.player.preventsDisplaySleepDuringVideoPlayback = true
+        slot.observations = [slot.player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+            // Our own rate changes land here synchronously, so an overlap inside one turn would be counted.
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.recordPlaying() } }
+            else { Task { @MainActor in self?.recordPlaying() } }
+        }]
+    }
+
+    private func rebuildPlayers() {
+        Self.audioConfigured = false
+        Self.configureAudioSessionOnce()
+        for slot in slots {
+            slot.player = AVPlayer()
+            configure(slot)
+            if let item = slot.item { bind(slot, to: item) }
+        }
+        onAssignmentChange()
+        applyRate()
     }
 
     // MARK: audio session
@@ -136,6 +175,9 @@ final class PlaybackCoordinator {
         if let old = activeItem { playbacks[old.id]?.isActive = false; playbacks[old.id]?.isPlaying = false }
         activeItem = item
         userPaused = false
+        scrubbing = false
+        seeking = false         // a seek still in flight belongs to the previous video
+        seekToken += 1
         if let item, item.isVideo, player(for: item.id) == nil {
             prepare([item] + slots.compactMap(\.item))
         }
@@ -145,19 +187,21 @@ final class PlaybackCoordinator {
         onStateChange()
     }
 
+    private var shouldHold: Bool { userPaused || suspended || scrubbing }
+
     private func applyRate() {
         guard let item = activeItem, let slot = slots.first(where: { $0.item?.id == item.id }) else {
             updateLink(); return
         }
         slot.lastUsed = CACurrentMediaTime()
         slot.player.currentItem?.preferredForwardBufferDuration = 0   // the one on screen: let the system decide
-        if userPaused || suspended {
+        if shouldHold {
             slot.player.pause()
         } else {
             for other in slots where other !== slot { other.player.pause() }
             slot.player.playImmediately(atRate: 1)
         }
-        playbacks[item.id]?.isPlaying = !(userPaused || suspended)
+        playbacks[item.id]?.isPlaying = !shouldHold
         recordPlaying()
         updateLink()
     }
@@ -214,18 +258,21 @@ final class PlaybackCoordinator {
 
     private func issueSeek(_ player: AVPlayer) {
         seeking = true
+        let token = seekToken
         let target = chaseTime, tol = chaseTolerance
         lastSeekTolerance = tol
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, token == self.seekToken else { return }
                 if self.chaseTime != target || self.chaseTolerance != tol, self.activePlayer === player { self.issueSeek(player) }
                 else { self.seeking = false }
             }
         }
     }
 
+    /// Playback holds while the finger is on the bar (no audio blips from the chased seeks) and resumes on lift.
     func setScrubbing(_ on: Bool) {
+        if scrubbing != on { scrubbing = on; applyRate() }
         if let id = activeID { playbacks[id]?.isScrubbing = on }
     }
 
@@ -246,6 +293,7 @@ final class PlaybackCoordinator {
     fileprivate func tick() {
         guard let item = activeItem else { return }
         onTick(item)
+        recoverIfStopped(item)
         // ItemPlayback is observed by SwiftUI chrome: publish at 10 Hz, not every frame.
         let now = CACurrentMediaTime()
         if now - lastPublished > 0.1, let p = playbacks[item.id] {
@@ -253,6 +301,22 @@ final class PlaybackCoordinator {
             let t = time(of: item)
             p.currentTime = t.current
             p.duration = t.duration
+        }
+    }
+}
+
+extension PlaybackCoordinator {
+    /// The video on screen must be playing unless the reader paused it. If the system stopped it or its item failed
+    /// (dropped connection), start it again; a failed item is reloaded, at most every 1.5 s.
+    fileprivate func recoverIfStopped(_ item: FeedItem) {
+        guard !shouldHold, let slot = slots.first(where: { $0.item?.id == item.id }) else { return }
+        if slot.player.currentItem?.status == .failed {
+            guard CACurrentMediaTime() - lastRecovery > 1.5 else { return }
+            lastRecovery = CACurrentMediaTime()
+            bind(slot, to: item)
+            applyRate()
+        } else if slot.player.rate == 0 {
+            applyRate()
         }
     }
 }

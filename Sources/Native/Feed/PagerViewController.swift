@@ -1,4 +1,5 @@
 import AVFoundation
+import SafariServices
 import SwiftUI
 import UIKit
 
@@ -14,10 +15,10 @@ import UIKit
 // Immersive mode is this same pager with the chrome faded out — same physics, handoff, mute and pool.
 
 @MainActor
-final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
+final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, @preconcurrency SFSafariViewControllerDelegate {
     let store: FeedStore
     let coordinator = PlaybackCoordinator()
-    let chrome: any FeedChrome
+    private(set) var chrome: any FeedChrome
     let headerState = FeedHeaderState()
     private(set) var actions = FeedActions()
 
@@ -38,6 +39,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
 
     private var header: UIHostingController<AnyView>?
     private let headerContainer = PassthroughView()
+    private var statusHost: UIHostingController<AnyView>?
+    private var shownStatus: FeedStatus?
     #if DEBUG
     private let debugLabel = UILabel()
     #endif
@@ -58,32 +61,20 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         actions.selectAnchor = { [weak self] in self?.store.select($0) }
         actions.openSideLane = { [weak self] in self?.animate(to: .right) }
         actions.share = { [weak self] in self?.share($0) }
-        actions.flag = { _ in }   // TODO(native v1): flag flow (site's FlagNameBridge); deliberately a no-op for now
-        actions.save = { _ in }   // TODO(native v1): SaveManager.enqueue with the media URL
+        actions.flag = { [weak self] in self?.flag($0) }
+        actions.save = { SaveManager.shared.enqueue(url: $0.url, fileName: $0.fileName) }
         actions.openMenu = { [weak self] in self?.present(UIHostingController(rootView: MenuSheet(webView: nil)), animated: true) }
 
-        let h = UIHostingController(rootView: chrome.header(state: headerState, actions: actions))
-        h.view.backgroundColor = .clear
-        h.sizingOptions = .intrinsicContentSize
-        addChild(h)
-        headerContainer.passthrough = h.view
         headerContainer.frame = view.bounds
         headerContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        h.view.translatesAutoresizingMaskIntoConstraints = false
-        headerContainer.addSubview(h.view)
-        NSLayoutConstraint.activate([
-            h.view.topAnchor.constraint(equalTo: headerContainer.safeAreaLayoutGuide.topAnchor),
-            h.view.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
-            h.view.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
-        ])
         view.addSubview(headerContainer)
-        h.didMove(toParent: self)
-        header = h
+        installHeader()
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.delegate = self
         pan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(pan)
+        pagerPan = pan
         let catcher = UILongPressGestureRecognizer(target: self, action: #selector(handleCatch(_:)))
         catcher.minimumPressDuration = 0
         catcher.cancelsTouchesInView = false
@@ -110,11 +101,44 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         store.start()
     }
 
+    private func installHeader() {
+        if let old = header { old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent() }
+        let h = UIHostingController(rootView: chrome.header(state: headerState, actions: actions))
+        h.view.backgroundColor = .clear
+        h.sizingOptions = .intrinsicContentSize
+        addChild(h)
+        headerContainer.passthrough = h.view
+        h.view.translatesAutoresizingMaskIntoConstraints = false
+        headerContainer.addSubview(h.view)
+        NSLayoutConstraint.activate([
+            h.view.topAnchor.constraint(equalTo: headerContainer.safeAreaLayoutGuide.topAnchor),
+            h.view.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+            h.view.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+        ])
+        h.didMove(toParent: self)
+        header = h
+    }
+
+    /// Swap the design without touching the feed: same item, same player, same playhead.
+    func setChrome(_ new: any FeedChrome) {
+        chrome = new
+        guard isViewLoaded else { return }
+        installHeader()
+        shownStatus = nil
+        for id in Array(pages.keys) { dropPage(id) }
+        stopSpring()
+        axis = nil
+        offset = 0
+        rebuild()
+    }
+
     @objc private func willResignActive() { coordinator.suspend() }
-    @objc private func didBecomeActive() { coordinator.resume() }
+    @objc private func didBecomeActive() { if !(presentedViewController is SFSafariViewController) { coordinator.resume() } }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        for page in pages.values { page.bounds = CGRect(origin: .zero, size: view.bounds.size); page.setNeedsLayout() }
+        updatePlacement()
         layoutPages()
     }
 
@@ -140,28 +164,53 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         for d in PageDirection.allCases { neighbors[d] = store.neighbor(d) }
         let wanted = ([settled] + PageDirection.allCases.map { neighbors[$0] }).compactMap { $0 }
         let ids = Set(wanted.map(\.id))
-        for (id, page) in pages where !ids.contains(id) {
-            page.overlay.willMove(toParent: nil)
-            page.removeFromSuperview()
-            page.overlay.removeFromParent()
-            pages[id] = nil
-        }
+        for id in Array(pages.keys) where !ids.contains(id) { dropPage(id) }
         for item in wanted where pages[item.id] == nil { pages[item.id] = makePage(item) }
         coordinator.forgetPlaybacks(keeping: ids)
         // Pool priority: on screen, then down, right, left, up (reels-physics §6: next first, previous kept warm).
-        coordinator.prepare([settled, neighbors[.down], neighbors[.right], neighbors[.left], neighbors[.up]].compactMap { $0 })
+        coordinator.prepare([settled, neighbors[.down], neighbors[.right], neighbors[.up], neighbors[.left], store.afterNext].compactMap { $0 })
         bindPlayers()
+        updatePlacement()
         layoutPages()
+        updateStatus()
         handoff()
         refreshControls()
     }
 
+    private func dropPage(_ id: String) {
+        guard let page = pages.removeValue(forKey: id) else { return }
+        page.media.player = nil
+        page.overlay.willMove(toParent: nil)
+        page.removeFromSuperview()
+        page.overlay.removeFromParent()
+    }
+
+    private func updatePlacement() {
+        let p = chrome.placement(in: view.bounds.size, safeArea: view.safeAreaInsets, state: headerState)
+        for page in pages.values { page.placement = p }
+    }
+
+    private func updateStatus() {
+        let status = store.status
+        guard status != shownStatus || (status != nil && statusHost == nil) else { return }
+        shownStatus = status
+        if let old = statusHost { old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent(); statusHost = nil }
+        guard let status else { return }
+        let h = UIHostingController(rootView: chrome.status(status, retry: { [weak self] in self?.store.retry() }))
+        h.view.backgroundColor = .clear
+        h.view.frame = view.bounds
+        h.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addChild(h)
+        view.insertSubview(h.view, belowSubview: headerContainer)
+        h.didMove(toParent: self)
+        statusHost = h
+    }
+
     private func makePage(_ item: FeedItem) -> PageView {
         let playback = coordinator.playback(for: item)
-        let page = PageView(item: item, overlay: chrome.itemOverlay(item: item, playback: playback, actions: actions))
+        let page = PageView(item: item, playback: playback, overlay: chrome.itemOverlay(item: item, playback: playback, actions: actions))
         addChild(page.overlay)
-        page.frame = view.bounds
-        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        page.bounds = CGRect(origin: .zero, size: view.bounds.size)
         view.insertSubview(page, belowSubview: headerContainer)
         page.overlay.didMove(toParent: self)
         page.onTogglePause = { [weak self] in self?.coordinator.togglePause() }
@@ -189,31 +238,35 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         let shift = CGPoint(x: axis == .horizontal ? offset : 0, y: axis == .vertical ? offset : 0)
         func place(_ item: FeedItem?, _ dx: CGFloat, _ dy: CGFloat) {
             guard let item, let page = pages[item.id] else { return }
+            page.center = CGPoint(x: w / 2, y: h / 2)
             page.transform = CGAffineTransform(translationX: dx * w - shift.x, y: dy * h - shift.y)
         }
-        // Neighbours on the other axis sit a whole page away and stay off screen while this axis moves.
-        place(neighbors[.up], 0, -1)
-        place(neighbors[.down], 0, 1)
-        place(neighbors[.left], -1, 0)
-        place(neighbors[.right], 1, 0)
+        // The moving axis goes last: the same meme can be both the next one down and the first related one, and its one
+        // page must be where the finger is pulling from.
+        let vertical = { place(self.neighbors[.up], 0, -1); place(self.neighbors[.down], 0, 1) }
+        let horizontal = { place(self.neighbors[.left], -1, 0); place(self.neighbors[.right], 1, 0) }
+        if axis == .horizontal { vertical(); horizontal() } else { horizontal(); vertical() }
         place(settled, 0, 0)
     }
 
+    private var lastVisible: [String: CGFloat] = [:]
+
     /// The 25% rule, evaluated on every offset change (drag frame, settle frame).
     private func handoff() {
-        guard let settled else { coordinator.activate(nil); return }
-        var target = settled
-        if let a = axis {
-            let d = dirs(a)
-            let k = PagerMath.playingPage(offsetPages: offset / max(pageLength(a), 1),
-                                          hasPrev: neighbors[d.prev] != nil, hasNext: neighbors[d.next] != nil)
-            if k == 1, let n = neighbors[d.next] { target = n }
-            if k == -1, let p = neighbors[d.prev] { target = p }
-        }
-        if target.id != coordinator.activeID {
-            coordinator.activate(target)
-        }
+        guard let settled else { lastVisible = [:]; coordinator.activate(nil); return }
+        var shown = [settled]
+        if let a = axis { let d = dirs(a); shown += [neighbors[d.prev], neighbors[d.next]].compactMap { $0 } }
+        let now = Dictionary(shown.map { ($0.id, visibleFraction($0)) }, uniquingKeysWith: max)
+        let id = PagerMath.playing(active: coordinator.activeID, last: lastVisible, now: now)
+        lastVisible = now
+        if id != coordinator.activeID, let item = shown.first(where: { $0.id == id }) { coordinator.activate(item) }
         updateDebug()
+    }
+
+    /// How much of this item's own video (not its page: a landscape clip has empty space around it) is on screen.
+    func visibleFraction(_ item: FeedItem) -> CGFloat {
+        guard let page = pages[item.id] else { return 0 }
+        return PagerMath.visibleFraction(of: page.media.frame, shiftedBy: CGPoint(x: page.transform.tx, y: page.transform.ty), in: view.bounds.size)
     }
 
     /// Drive the pager to `shown` on `a` — the one path for finger, spring and tests.
@@ -222,7 +275,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
             axis = a
             // The drag's direction gets a player now if the pool had none for it (four neighbours, four slots).
             let d = dirs(a)
-            coordinator.prepare([settled, neighbors[d.next], neighbors[d.prev], neighbors[.down], neighbors[.right]].compactMap { $0 })
+            coordinator.prepare([settled, neighbors[d.next], neighbors[d.prev], neighbors[.down], neighbors[.right], neighbors[.up], neighbors[.left]].compactMap { $0 })
         }
         offset = shown
         layoutPages()
@@ -236,6 +289,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
     @objc private func handleCatch(_ g: UILongPressGestureRecognizer) {
         switch g.state {
         case .began:
+            // The last few points of a settle are imperceptible: finish them, so a tap then is a tap, not a catch.
+            if let s = spring, abs(offset - s.target) < 12 { completeSpring() }
             wasSettlingAtTouch = spring != nil
             if spring != nil { freeze() }
         case .ended, .cancelled, .failed:
@@ -252,7 +307,31 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         let t = CGFloat(CACurrentMediaTime() - springStart)
         stopSpring()
         grabbed = true
-        if let a = axis { setOffset(s.value(at: t), axis: a) }
+        guard let a = axis else { return }
+        setOffset(s.value(at: t), axis: a)
+        // Already past halfway to the page it was going to: that page is the settled one now, so the next swipe can go
+        // one further. This is what makes quick repeated swipes chain instead of hitting a wall.
+        let len = pageLength(a)
+        guard abs(s.target) > 1, offset / s.target > 0.5 else { return }
+        let rest = offset - s.target
+        commitPage(s.target > 0 ? 1 : -1, axis: a)
+        axis = a
+        offset = max(-len, min(len, rest))
+        rebuild()
+    }
+
+    private func completeSpring() {
+        guard let s = spring, let a = axis else { return }
+        stopSpring()
+        setOffset(s.target, axis: a)
+        finishSettle()
+    }
+
+    private func commitPage(_ delta: Int, axis a: Axis) {
+        let d = dirs(a)
+        if delta == 1 { store.commit(d.next) } else if delta == -1 { store.commit(d.prev) }
+        headerState.anchor = store.lane.anchor
+        headerState.inSideLane = store.depth > 0
     }
 
     @objc private func handlePan(_ g: UIPanGestureRecognizer) {
@@ -332,9 +411,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         guard let s = spring, let a = axis else { stopSpring(); return }
         let t = CGFloat(CACurrentMediaTime() - springStart)
         if s.isSettled(at: t) {
-            stopSpring()
-            setOffset(s.target, axis: a)
-            finishSettle()
+            completeSpring()
         } else {
             setOffset(s.value(at: t), axis: a)
         }
@@ -343,7 +420,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
     /// Advance the spring by hand (tests): `seconds` after it started.
     func stepSpring(to seconds: Double) {
         guard let s = spring, let a = axis else { return }
-        if s.isSettled(at: CGFloat(seconds)) { stopSpring(); setOffset(s.target, axis: a); finishSettle() }
+        if s.isSettled(at: CGFloat(seconds)) { completeSpring() }
         else { setOffset(s.value(at: CGFloat(seconds)), axis: a) }
     }
 
@@ -351,24 +428,45 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
 
     private func finishSettle() {
         guard let a = axis else { return }
-        let len = pageLength(a), d = dirs(a)
-        let delta = Int((offset / max(len, 1)).rounded())
+        let delta = Int((offset / max(pageLength(a), 1)).rounded())
         axis = nil
         offset = 0
-        if delta == 1 { store.commit(d.next) } else if delta == -1 { store.commit(d.prev) }
-        headerState.anchor = store.lane.anchor
-        headerState.inSideLane = store.depth > 0
+        commitPage(delta, axis: a)
         rebuild()
     }
 
+    private var pagerPan: UIPanGestureRecognizer?
+
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        // Scrubbing the progress bar is not a swipe.
-        !(touch.view is ProgressBar)
+        // Scrubbing the progress bar and anything in the header are not swipes.
+        !(touch.view is ProgressBar) && touch.view?.isDescendant(of: headerContainer) != true
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        // The catcher runs alongside everything; the pan alongside the page's taps and holds (they fail on movement).
-        true
+        // The catcher runs alongside everything; the pan alongside the page's taps and holds (they fail on movement),
+        // but never alongside a scroll view's own pan.
+        !(g === pagerPan && other.view is UIScrollView)
+    }
+
+    /// A caption long enough to scroll keeps the drag until it reaches its edge; then the drag pages the feed.
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === pagerPan, let pan = pagerPan, axis == nil || abs(offset) < 0.5,
+              let hit = view.hitTest(pan.location(in: view), with: nil) else { return true }
+        let t = pan.translation(in: view)
+        guard PagerMath.lockAxis(translation: t, velocity: pan.velocity(in: view)) == .vertical else { return true }
+        var v: UIView? = hit
+        while let cur = v, cur !== view {
+            if let sv = cur as? UIScrollView, sv.isScrollEnabled {
+                let top = -sv.adjustedContentInset.top, bottom = sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height
+                if t.y < 0 ? sv.contentOffset.y < bottom - 1 : sv.contentOffset.y > top + 1 { return false }
+            }
+            v = cur.superview
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        g === pagerPan && other is UIPanGestureRecognizer && other.view is UIScrollView
     }
 
     // MARK: controls
@@ -415,7 +513,17 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
         updateDebug()
     }
 
-    // MARK: share
+    // MARK: flag + share
+
+    private func flag(_ item: FeedItem) {
+        Task { [source = store.source] in
+            do { try await source.flag(item, name: SharerName.current) } catch {
+                let a = UIAlertController(title: "Couldn't flag this meme", message: "tyDB didn't accept it. Try again later.", preferredStyle: .alert)
+                a.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(a, animated: true)
+            }
+        }
+    }
 
     private func share(_ item: FeedItem) {
         let vc = UIActivityViewController(activityItems: [item.pageURL], applicationActivities: nil)
@@ -425,13 +533,29 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
 
     // MARK: universal links
 
-    /// `/v/<id>`: follow that meme. The feed API has no by-id lookup, so this anchors the current lane to it (the
-    /// site's behaviour for an opened video) rather than showing the item itself first.
+    /// `/v/<id>` shows that meme, then what is related to it. If it can't be fetched the web feed can still open it.
     func open(_ url: URL) {
         let parts = url.pathComponents
         guard let i = parts.firstIndex(of: "v"), i + 1 < parts.count else { return }
-        store.select(FeedAnchor(kind: .video, key: parts[i + 1], label: "Linked meme"))
+        let id = parts[i + 1]
+        Task { [source = store.source] in
+            if let item = try? await source.item(id: id) {
+                self.stopSpring()
+                self.axis = nil
+                self.offset = 0
+                self.store.show(item)
+            } else {
+                // The site can still open it. The feed goes quiet first: never two videos at once.
+                let web = SFSafariViewController(url: url)
+                web.modalPresentationStyle = .fullScreen
+                web.delegate = self
+                self.coordinator.suspend()
+                self.present(web, animated: true)
+            }
+        }
     }
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) { coordinator.resume() }
 
     // MARK: debug
 
@@ -462,6 +586,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate {
 
     private func updateDebug() {
         #if DEBUG
+        // Not every frame of a swipe: re-laying out text 120 times a second would be the dropped frame it reports.
+        if axis != nil, CACurrentMediaTime() - lastDebug < 0.1 { return }
         lastDebug = CACurrentMediaTime()
         let s = debugState
         if debugLabel.text != s { debugLabel.text = s; debugLabel.accessibilityValue = s }

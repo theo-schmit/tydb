@@ -11,11 +11,16 @@ final class MediaView: UIView {
     private let poster = UIImageView()
     private var readyObservation: NSKeyValueObservation?
     let item: FeedItem
+    /// The media's own size, once the poster or the video says. The page hugs it.
+    private(set) var naturalSize: CGSize? { didSet { if naturalSize != oldValue { onSizeKnown() } } }
+    var onSizeKnown: () -> Void = {}
 
     init(item: FeedItem) {
         self.item = item
         super.init(frame: .zero)
         backgroundColor = .black
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
         playerLayer.videoGravity = .resizeAspect   // memes carry captions in the frame: never crop them
         poster.contentMode = .scaleAspectFit
         poster.frame = bounds
@@ -31,21 +36,34 @@ final class MediaView: UIView {
         set {
             guard newValue !== playerLayer.player else { return }
             playerLayer.player = newValue
-            poster.isHidden = item.isVideo && playerLayer.isReadyForDisplay
-            readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.new]) { [weak self] layer, _ in
-                let ready = layer.isReadyForDisplay
-                Task { @MainActor in if let self, self.item.isVideo { self.poster.isHidden = ready } }
+            readyObservation = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor in self?.readyChanged() }
             }
         }
     }
 
     var isReadyForDisplay: Bool { playerLayer.isReadyForDisplay }
 
+    private func readyChanged() {
+        guard item.isVideo else { return }
+        poster.isHidden = playerLayer.isReadyForDisplay
+        if playerLayer.isReadyForDisplay, let s = playerLayer.player?.currentItem?.presentationSize, s.width > 0, s.height > 0 { naturalSize = s }
+    }
+
+    /// `box` with the media fitted into it, or all of it until the size is known.
+    func fitted(in box: CGRect, alignTop: Bool) -> CGRect {
+        guard let s = naturalSize else { return box }
+        var r = AVMakeRect(aspectRatio: s, insideRect: box)
+        if alignTop { r.origin.y = box.minY }
+        return r
+    }
+
     private func load(_ url: URL) {
         Task { [weak self] in
             // Fetch and decode off the main thread so the first frame on screen does not wait for it (reels-physics §6.3).
-            guard let image = await Self.decode(url) else { return }
-            self?.poster.image = image
+            guard let image = await Self.decode(url), let self else { return }
+            self.poster.image = image
+            if self.naturalSize == nil { self.naturalSize = image.size }
         }
     }
 

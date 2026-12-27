@@ -16,6 +16,7 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     let media: MediaView
     let controls: PlayerControls
     let overlay: UIHostingController<AnyView>
+    private let playback: ItemPlayback
     private let overlayContainer = PassthroughView()
 
     var onTogglePause: () -> Void = {}
@@ -24,8 +25,9 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     /// False while the pager is mid-settle: a touch then only catches the page.
     var tapsEnabled: () -> Bool = { true }
 
-    init(item: FeedItem, overlay: AnyView) {
+    init(item: FeedItem, playback: ItemPlayback, overlay: AnyView) {
         self.item = item
+        self.playback = playback
         media = MediaView(item: item)
         controls = PlayerControls(isVideo: item.isVideo)
         self.overlay = UIHostingController(rootView: overlay)
@@ -36,11 +38,8 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         self.overlay.view.backgroundColor = .clear
         self.overlay.safeAreaRegions = .all
         overlayContainer.passthrough = self.overlay.view
-        for v in [media, overlayContainer, controls] as [UIView] {
-            v.frame = bounds
-            v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            addSubview(v)
-        }
+        for v in [media, overlayContainer, controls] as [UIView] { addSubview(v) }
+        media.onSizeKnown = { [weak self] in self?.place() }
         self.overlay.view.frame = overlayContainer.bounds
         self.overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlayContainer.addSubview(self.overlay.view)
@@ -53,6 +52,9 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(longPress(_:)))
         hold.minimumPressDuration = 0.3
         hold.allowableMovement = 10
+        // The hold must fail first or its finger-up would also count as a tap; it fails on lift, so nothing waits.
+        center.require(toFail: hold)
+        sideSingle.require(toFail: hold)
         for g in [center, sideDouble, sideSingle, hold] {
             g.delegate = self
             g.cancelsTouchesInView = false
@@ -69,7 +71,9 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func sideDoubleTap(_ g: UITapGestureRecognizer) {
         guard tapsEnabled(), item.isVideo else { return }
-        onSkip(g.location(in: self).x < bounds.midX ? -PagerPhysics.skipSeconds : PagerPhysics.skipSeconds)
+        let forward = g.location(in: self).x > bounds.midX
+        controls.flashSkip(forward: forward)
+        onSkip(forward ? PagerPhysics.skipSeconds : -PagerPhysics.skipSeconds)
     }
 
     @objc private func longPress(_ g: UILongPressGestureRecognizer) {
@@ -79,7 +83,9 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if touch.view is UIControl { return false }
+        // A touch the chrome claimed (a button, the caption) is not for the player.
+        if touch.view is UIControl || touch.view?.isDescendant(of: overlayContainer) == true { return false }
+        if !immersive, placement.controlsInMedia, !media.frame.contains(touch.location(in: self)) { return false }
         guard g is UITapGestureRecognizer else { return true }
         let x = touch.location(in: self).x / max(bounds.width, 1)
         let inCenter = x > 1.0 / 3 && x < 2.0 / 3
@@ -90,11 +96,31 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: state
 
+    private var immersive = false
+    var placement = MediaPlacement(box: .zero) { didSet { if placement != oldValue { place() } } }
+
+    override func layoutSubviews() { super.layoutSubviews(); place() }
+
+    /// Media, overlay and controls for the current mode. Page-local, so swiping (a transform) never comes here.
+    private func place() {
+        guard bounds.width > 0 else { return }
+        overlayContainer.frame = bounds
+        let box = immersive || placement.box.isEmpty ? bounds : placement.box
+        let rect = media.fitted(in: box, alignTop: !immersive && placement.alignTop)
+        media.frame = rect
+        media.layer.cornerRadius = immersive ? 0 : placement.cornerRadius
+        controls.frame = !immersive && placement.controlsInMedia ? rect : bounds
+        controls.layoutIfNeeded()
+        // Chrome keeps the normal-mode rect: it is only visible in normal mode.
+        if !immersive, playback.mediaRect != rect { playback.mediaRect = rect }
+    }
+
     func setImmersive(_ on: Bool, animated: Bool) {
-        let apply = { self.overlayContainer.alpha = on ? 0 : 1 }
+        immersive = on
+        let apply = { self.overlayContainer.alpha = on ? 0 : 1; self.place() }
         overlayContainer.isUserInteractionEnabled = !on
         controls.setImmersive(on)
-        if animated { UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) } else { apply() }
+        if animated { UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply) } else { apply() }
     }
 }
 

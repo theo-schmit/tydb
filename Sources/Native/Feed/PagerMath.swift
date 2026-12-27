@@ -80,19 +80,23 @@ enum PagerMath {
         return abs(d.x) > abs(d.y) * PagerPhysics.horizontalBias ? .horizontal : .vertical
     }
 
-    /// Visible fraction of the page `k` pages from the settled one when the content has moved `p` pages.
-    static func visibleFraction(page k: Int, offsetPages p: CGFloat) -> CGFloat {
-        max(0, min(1, 1 - abs(CGFloat(k) - p)))
+    /// How much of a media rect (page coordinates) shows when its page is moved by `shift` in `viewport`.
+    static func visibleFraction(of media: CGRect, shiftedBy shift: CGPoint, in viewport: CGSize) -> CGFloat {
+        guard media.width > 0, media.height > 0 else { return 0 }
+        let seen = media.offsetBy(dx: shift.x, dy: shift.y).intersection(CGRect(origin: .zero, size: viewport))
+        return seen.isNull ? 0 : (seen.width * seen.height) / (media.width * media.height)
     }
 
-    /// Which page plays (-1, 0, +1): a neighbour as soon as ≥ 25% of it shows, otherwise the settled page.
-    /// Relative to the settled page, so reversing a drag hands back at the same 25% line with no dead zone and no
-    /// flip-flop at 50% (avfoundation-playback §3.1, the symmetric variant).
-    static func playingPage(offsetPages p: CGFloat, hasPrev: Bool, hasNext: Bool) -> Int {
-        let eps: CGFloat = 1e-9
-        if hasNext, visibleFraction(page: 1, offsetPages: p) >= PagerPhysics.handoffFraction - eps { return 1 }
-        if hasPrev, visibleFraction(page: -1, offsetPages: p) >= PagerPhysics.handoffFraction - eps { return -1 }
-        return 0
+    /// Which video plays, given how much of each candidate shows now and showed at the last evaluation.
+    /// A video takes over the moment it rises through 25%, whichever way the finger is going; one already playing keeps
+    /// playing until that happens or it drops under 25% itself. Edge-triggered rather than a fixed offset, so reversing
+    /// a drag hands back at the same line, and catching a page mid-settle does not restart the one leaving.
+    static func playing(active: String?, last: [String: CGFloat], now: [String: CGFloat]) -> String? {
+        let line = PagerPhysics.handoffFraction - 1e-6
+        func most(_ d: [String: CGFloat]) -> String? { d.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
+        if let entered = most(now.filter { $0.key != active && $0.value >= line && (last[$0.key] ?? 0) < line }) { return entered }
+        if let active, let v = now[active], v >= line { return active }
+        return most(now.filter { $0.value > 0 }) ?? active
     }
 
     /// "-m:ss" remaining. Rounded up, so it reads -0:01 until the last frame and -0:00 at the end.

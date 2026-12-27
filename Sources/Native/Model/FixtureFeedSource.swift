@@ -35,6 +35,14 @@ public struct FixtureFeedSource: FeedSource {
         return FeedPage(items: items, anchorSpent: true, end: false, from: items.last?.id)
     }
 
+    /// "fmain-12" back to its item.
+    public func item(id: String) async throws -> FeedItem? {
+        guard let dash = id.lastIndex(of: "-"), let n = Int(id[id.index(after: dash)...]) else { return nil }
+        return Self.item(n, lane: String(id[id.index(after: id.startIndex)..<dash]))
+    }
+
+    public func flag(_ item: FeedItem, name: String?) async throws {}
+
     public func topics() async throws -> [Topic] {
         ["Latest", "Cats", "Family Guy", "Spongebob", "Minecraft", "Anime"].map { Topic(id: $0.lowercased().replacingOccurrences(of: " ", with: "-"), label: $0) }
     }
