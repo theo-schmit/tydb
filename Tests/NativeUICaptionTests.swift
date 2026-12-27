@@ -39,30 +39,14 @@ final class NativeUICaptionTests: XCTestCase {
     }
 
     @MainActor func testFaithfulGeometryMatchesTheSite() {
-        // The web shots: 393x852 with no safe area. Media top 47, height 537; 77 with a topic line.
+        // 393x852 with no safe area: 0pt top gap + 30pt header + 12pt gap -> media top 42, height 537; 72 with a topic line.
         let size = CGSize(width: 393, height: 852)
         let r = FaithfulLayout.mediaRect(in: size, safeTop: 0, anchored: false)
-        XCTAssertEqual(r.minY, 47); XCTAssertEqual(r.height, 537, accuracy: 0.5); XCTAssertEqual(r.width, 373)
-        XCTAssertEqual(FaithfulLayout.mediaRect(in: size, safeTop: 0, anchored: true).minY, 77)
+        XCTAssertEqual(r.minY, 42); XCTAssertEqual(r.height, 537, accuracy: 0.5); XCTAssertEqual(r.width, 373)
+        XCTAssertEqual(FaithfulLayout.mediaRect(in: size, safeTop: 0, anchored: true).minY, 72)
         // iPhone SE: the text keeps its 210pt.
         let se = FaithfulLayout.mediaRect(in: CGSize(width: 375, height: 667), safeTop: 20, anchored: true)
         XCTAssertEqual(667 - se.maxY, 210, accuracy: 0.5)
-    }
-
-    @MainActor func testChromeStylePersistsAndLiveChromeFollows() {
-        let settings = NativeSettings.shared, was = settings.chromeStyle
-        defer { settings.chromeStyle = was }
-        let live = ChromeFactory.live(), state = FeedHeaderState(), size = CGSize(width: 402, height: 874)
-        for (style, inMedia) in [(ChromeStyle.native, false), (.faithful, true)] {
-            let changed = expectation(description: "observable")
-            changed.assertForOverFulfill = false
-            settings.chromeStyle = style == .native ? .faithful : .native
-            withObservationTracking { _ = settings.chromeStyle } onChange: { changed.fulfill() }
-            settings.chromeStyle = style
-            wait(for: [changed], timeout: 1)
-            XCTAssertEqual(UserDefaults.standard.string(forKey: "tydbChromeStyle"), style.rawValue)
-            XCTAssertEqual(live.placement(in: size, safeArea: .zero, state: state).controlsInMedia, inMedia)
-        }
     }
 
     @MainActor func testFlagIsSentOncePerItem() {

@@ -30,7 +30,6 @@ struct MenuSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if NativeSettings.shared.useNativeFeed { designSection }
                 shareQueueSection
                 linkResolverSection
                 sharerNameSection
@@ -59,20 +58,6 @@ struct MenuSheet: View {
             if phase == .active {
                 syncLiveActivityState()
             }
-        }
-    }
-
-    // MARK: - Design (Swift v1: which chrome draws the native feed)
-
-    private var designSection: some View {
-        @Bindable var settings = NativeSettings.shared
-        return Section("Design") {
-            Picker("Design", selection: $settings.chromeStyle) {
-                Text("Faithful").tag(ChromeStyle.faithful)
-                Text("Native").tag(ChromeStyle.native)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("chromeStylePicker")
         }
     }
 

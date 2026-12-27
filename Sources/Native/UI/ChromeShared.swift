@@ -71,9 +71,9 @@ enum ChromeClipboard {
 
 /// The site's phone layout: the media in a capped box under the header, the metadata right below it (feed-client.tsx).
 public enum FaithfulLayout {
-    public static let gutter: CGFloat = 10, headerRow: CGFloat = 30, topGap: CGFloat = 5, cornerRadius: CGFloat = 17.385
-    /// The media starts 42pt under the header's top gap, 30pt lower with the topic line showing.
-    static let mediaTop: CGFloat = 47, anchorLine: CGFloat = 30
+    public static let gutter: CGFloat = 10, headerRow: CGFloat = 30, topGap: CGFloat = 0, cornerRadius: CGFloat = 17.385
+    /// The media starts 42pt under the safe area (0pt top gap + 30pt header row + 12pt gap), 30pt lower with the topic line showing.
+    static let mediaTop: CGFloat = 42, anchorLine: CGFloat = 30
     /// META_MIN: kept for the text whatever the media's shape.
     static let metaMin: CGFloat = 210
 

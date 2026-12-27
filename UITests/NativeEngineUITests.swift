@@ -9,7 +9,7 @@ final class NativeEngineUITests: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-tydbFixtures", "1", "-tydbFeed", "native", "-tydbChrome", ProcessInfo.processInfo.environment["TYDB_CHROME"] ?? "native", "-tydbSharerNameAsked", "1"]
+        app.launchArguments = ["-tydbFixtures", "1", "-tydbFeed", "native", "-tydbSharerNameAsked", "1"]
         app.launch()
         wait("the first video plays by itself, with sound") { $0["active"] == "fmain-0" && $0["playing"] == "1" && $0["muted"] == "0" }
     }
@@ -95,5 +95,51 @@ final class NativeEngineUITests: XCTestCase {
                 abs(Double($0["t"]!)! / Double($0["d"]!)! - 0.8) < 0.08 && $0["tol"] == "0" && $0["index"] == "0" && $0["depth"] == "0"
             }
         }
+    }
+
+    /// Real coordinate taps on header and overlay controls on the integrated NativeRoot + PagerViewController
+    /// (not the isolated preview harness) in the Faithful UI.
+    func testHeaderAndOverlayTaps() {
+        func tapReal(_ el: XCUIElement, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(el.waitForExistence(timeout: 8), "missing \(label)", file: file, line: line)
+            el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        func waitGone(_ el: XCUIElement, timeout: Double = 5) {
+            let p = NSPredicate(format: "exists == false")
+            expectation(for: p, evaluatedWith: el)
+            waitForExpectations(timeout: timeout)
+        }
+
+        // 1. Header: topics/splash button -> opens start screen -> dismiss
+        tapReal(app.buttons["chrome.topics"].firstMatch, "chrome.topics")
+        XCTAssertTrue(app.staticTexts["chrome.wordmark"].firstMatch.waitForExistence(timeout: 5), "splash wordmark did not appear")
+        tapReal(app.buttons["chrome.splashDown"].firstMatch, "chrome.splashDown")
+        XCTAssertTrue(app.buttons["chrome.search"].firstMatch.waitForExistence(timeout: 5))
+
+        // 2. Header: search button -> opens search field -> close
+        tapReal(app.buttons["chrome.search"].firstMatch, "chrome.search")
+        XCTAssertTrue(app.textFields["chrome.searchField"].firstMatch.waitForExistence(timeout: 5), "searchField did not open")
+        tapReal(app.buttons["chrome.search"].firstMatch, "chrome.search close")
+
+        // 3. Header: topic pill opens side lane; random pill clears anchor; swipe right returns to main
+        tapReal(app.buttons["chrome.topic"].firstMatch, "chrome.topic")
+        wait("topic pill opened side lane") { $0["depth"] == "1" }
+        XCTAssertTrue(app.staticTexts["chrome.anchorLabel"].firstMatch.waitForExistence(timeout: 5), "anchorLabel did not appear in side lane")
+        tapReal(app.buttons["chrome.random"].firstMatch, "chrome.random")
+        waitGone(app.staticTexts["chrome.anchorLabel"].firstMatch)
+        swipe(0.4, 0)
+        wait("swiped back to main") { $0["depth"] == "0" }
+
+        // 4. Header: menu button -> opens MenuSheet (without removed Design picker) -> Done
+        tapReal(app.buttons["chrome.menu"].firstMatch, "chrome.menu")
+        let doneBtn = app.buttons["closeQueueButton"].firstMatch
+        XCTAssertTrue(doneBtn.waitForExistence(timeout: 5), "MenuSheet did not open from header menu button")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "chromeStylePicker").firstMatch.exists, "Design picker should be removed")
+        doneBtn.tap()
+        waitGone(doneBtn)
+
+        // 5. Item overlay: copy link + title tap work through PassthroughView
+        tapReal(app.buttons["chrome.copyLink"].firstMatch, "chrome.copyLink")
+        tapReal(app.staticTexts["chrome.title"].firstMatch, "chrome.title")
     }
 }

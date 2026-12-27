@@ -15,12 +15,11 @@ struct ChromePreview: View {
     @State private var log = PreviewLog()
 
     var body: some View {
-        let style = NativeSettings.shared.chromeStyle
         ZStack(alignment: .topLeading) {
             if let s = Self.arg("-tydbPreviewStatus") {
                 ChromeFactory.live().status(s == "error" ? .error("The Internet connection appears to be offline.") : s == "empty" ? .empty : .loading) { log.text = "retry" }
             } else {
-                Host(log: log, style: style)
+                Host(log: log)
             }
             Text(log.text).font(.system(size: 2)).foregroundStyle(.black).accessibilityIdentifier("preview.log").allowsHitTesting(false)
         }
@@ -74,9 +73,8 @@ struct ChromePreview: View {
 
     private struct Host: UIViewControllerRepresentable {
         let log: PreviewLog
-        let style: ChromeStyle
         func makeUIViewController(context: Context) -> PreviewController { PreviewController(log: log) }
-        func updateUIViewController(_ vc: PreviewController, context: Context) { vc.style = style }
+        func updateUIViewController(_ vc: PreviewController, context: Context) {}
     }
 }
 
@@ -86,7 +84,6 @@ final class PreviewLog { var text = "ready"; var menu = false }
 @MainActor
 private final class PreviewController: UIViewController {
     let log: PreviewLog, state = FeedHeaderState(), item = ChromePreview.item
-    var style = NativeSettings.shared.chromeStyle { didSet { view.setNeedsLayout() } }
     private let media = UIImageView(), chrome = ChromeFactory.live(), playback = ItemPlayback(item: ChromePreview.item)
     private var overlayBox = Passthrough(), headerBox = Passthrough()
     private let mute = PreviewController.icon("speaker.wave.2.fill"), full = PreviewController.icon("arrow.up.left.and.arrow.down.right")

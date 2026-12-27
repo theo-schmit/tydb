@@ -125,11 +125,14 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
 }
 
 /// Lets touches through wherever the hosted SwiftUI content has nothing to hit.
+/// On iOS 26 SwiftUI buttons have no UIView of their own, so `super.hitTest` returns `passthrough`
+/// (the UIHostingController root view); `ChromeTarget.contains` distinguishes real controls from empty space.
 @MainActor
 final class PassthroughView: UIView {
     weak var passthrough: UIView?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let v = super.hitTest(point, with: event)
-        return v === self || v === passthrough ? nil : v
+        if v === self { return nil }
+        return v === passthrough && !ChromeTarget.contains(point, in: self) ? nil : v
     }
 }

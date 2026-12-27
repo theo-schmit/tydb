@@ -14,7 +14,7 @@ struct NativeRoot: View {
             if Self.isUnitTestHost {
                 Color.black   // the unit tests build their own pagers; the host app stays idle
             } else {
-                FeedPager(link: link, style: NativeSettings.shared.chromeStyle)
+                FeedPager(link: link)
                 SaveOverlay().frame(maxHeight: .infinity, alignment: .top)
             }
         }
@@ -38,22 +38,13 @@ final class PagerLink {
 
 struct FeedPager: UIViewControllerRepresentable {
     let link: PagerLink
-    let style: ChromeStyle
 
     func makeUIViewController(context: Context) -> PagerViewController {
         let source: any FeedSource = NativeSettings.shared.useFixtures ? FixtureFeedSource() : LiveFeedSource()
-        let vc = PagerViewController(source: source, chrome: ChromeFactory.make(style))
-        context.coordinator.style = style
+        let vc = PagerViewController(source: source, chrome: ChromeFactory.make())
         link.pager = vc
         return vc
     }
 
-    final class Shown { var style: ChromeStyle? }
-    func makeCoordinator() -> Shown { Shown() }
-
-    func updateUIViewController(_ vc: PagerViewController, context: Context) {
-        guard context.coordinator.style != style else { return }
-        context.coordinator.style = style
-        vc.setChrome(ChromeFactory.make(style))
-    }
+    func updateUIViewController(_ vc: PagerViewController, context: Context) {}
 }

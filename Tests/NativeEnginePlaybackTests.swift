@@ -11,7 +11,7 @@ final class NativeEnginePlaybackTests: XCTestCase {
 
     override func setUp() async throws {
         NativeSettings.shared.isMuted = false
-        pager = PagerViewController(source: FixtureFeedSource(), chrome: ChromeFactory.make(.native))
+        pager = PagerViewController(source: FixtureFeedSource(), chrome: ChromeFactory.make())
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         window = UIWindow(windowScene: scene)
         window.rootViewController = pager
