@@ -214,6 +214,80 @@ final class NativeEnginePlaybackTests: XCTestCase {
         try assertCentred("fmain-1")
     }
 
+    /// A feed that did not start from the shuffle still has it to the left, and itself to the right of that.
+    func testSwipingLeftFromAnOpenedTopicOrLinkGoesToRandom() async throws {
+        for open in ["topic", "link"] {
+            if open == "topic" {
+                let opened = try await pager.store.openFeed(FeedAnchor(kind: .topic, key: "latest", label: "Latest")) { true }
+                XCTAssertTrue(opened)
+            } else { pager.store.show(try XCTUnwrap(pager.store.item)) }
+            let first = try XCTUnwrap(pager.store.item).id
+            XCTAssertEqual(pager.store.depth, 0)
+            XCTAssertNotNil(pager.store.lane.anchor)
+            try await until("the shuffle is ready", 3) { self.pager.store.neighbor(.left) != nil }
+            try await flick(.left)
+            try await until("settled", 2) { !self.pager.isSettling }
+            XCTAssertNil(pager.store.lane.anchor, "\(open): Random"); XCTAssertNil(pager.headerState.anchor)
+            XCTAssertEqual(pager.store.depth, 0); XCTAssertFalse(pager.headerState.inSideLane)
+            XCTAssertNotEqual(c.activeID, first)
+            try assertCentred(try XCTUnwrap(c.activeID))
+            // Back to the right: the same meme it was left at.
+            try await flick(.right)
+            try await until("settled", 2) { !self.pager.isSettling }
+            XCTAssertEqual(c.activeID, first); XCTAssertEqual(pager.store.depth, 1)
+            // The header's "random" goes the same way.
+            pager.actions.goHome()
+            try await until("home", 3) { self.pager.store.depth == 0 && !self.pager.isSettling }
+            XCTAssertNil(pager.store.lane.anchor)
+        }
+        XCTAssertEqual(c.maxPlayingObserved, 1)
+    }
+
+    /// Going into a lane nothing moves but sideways: not the page leaving, not the one coming; the title rides with its page.
+    func testSideSlidesOnlyMoveSideways() async throws {
+        try await until("its lane", 3) { self.pager.store.neighbor(.right) != nil }
+        let from = try XCTUnwrap(pager.page("fmain-0")), to = try XCTUnwrap(pager.page(try XCTUnwrap(pager.store.neighbor(.right)).id))
+        let w = pager.view.bounds.width, frames = (from.media.frame, to.media.frame)
+        XCTAssertEqual(frames.1.minY - frames.0.minY, FaithfulLayout.anchorLine, "laid out for its lane before it is seen")
+        for dir in [PageDirection.right, .left] {
+            try await flick(dir)
+            while pager.isSettling {
+                XCTAssertEqual(from.media.frame, frames.0); XCTAssertEqual(to.media.frame, frames.1)
+                XCTAssertEqual(from.transform.ty, 0); XCTAssertEqual(to.transform.ty, 0)
+                XCTAssertEqual(to.transform.tx - from.transform.tx, w, accuracy: 0.01)
+                let title = try XCTUnwrap(pager.headerState.titles?.first)
+                XCTAssertEqual(title.x, to.transform.tx, accuracy: 0.01)
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            XCTAssertEqual(pager.headerState.titles?.count, dir == .right ? 1 : 0)
+        }
+    }
+
+    /// The same slides both ways, timed frame by frame: what the main thread spends, and how evenly the page moves.
+    func testSideSlidesAreAsSmoothAsVerticalOnes() async throws {
+        try await until("its lane", 3) { self.pager.store.neighbor(.right) != nil }
+        var report = [String: (median: Double, p95: Double, worst: Double)]()
+        for (name, there, back) in [("vertical", PageDirection.down, PageDirection.up), ("horizontal", .right, .left)] {
+            let gaps = Gaps(), link = CADisplayLink(target: gaps, selector: #selector(Gaps.tick))
+            for _ in 0..<4 {
+                for dir in [there, back] {
+                    try await until("neighbour", 3) { self.pager.store.neighbor(dir) != nil }
+                    gaps.last = 0
+                    link.add(to: .main, forMode: .common)
+                    try await flick(dir)
+                    try await until("settled", 2) { !self.pager.isSettling }
+                    link.remove(from: .main, forMode: .common)
+                    try await Task.sleep(for: .milliseconds(400))
+                }
+            }
+            link.invalidate()
+            let g = gaps.all.sorted()
+            report[name] = (g[g.count / 2], g[g.count * 95 / 100], g.last!)
+            print("SMOOTH \(name): \(g.count) frames, median \(Int(g[g.count / 2])), p95 \(Int(g[g.count * 95 / 100])), worst \(Int(g.last!)) ms, over 25 ms: \(g.filter { $0 > 25 }.count)")
+        }
+        XCTAssertLessThan(try XCTUnwrap(report["horizontal"]).p95, try XCTUnwrap(report["vertical"]).p95 + 17, "no worse than a frame off")
+    }
+
     /// Down, into the side lane and back, each before the last has arrived.
     func testTurningTheCornerMidSlide() async throws {
         try await flick(.down)

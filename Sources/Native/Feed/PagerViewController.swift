@@ -198,6 +198,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         coordinator.prepare([settled, neighbors[.down], neighbors[.right], neighbors[.up]].compactMap { $0 }
             + trail.map(\.item) + [neighbors[.left], store.afterNext].compactMap { $0 })
         MediaView.warm(store.ahead)
+        MediaView.warm(store.beside)
         bindPlayers()
         updatePlacement()
         layoutPages()
@@ -216,18 +217,28 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         page.overlay.removeFromParent()
     }
 
-    /// Every page is laid out for its own lane before it is seen, so nothing moves when it arrives. The one on screen
-    /// goes with the header.
-    private func updatePlacement(animated: Bool = false) {
+    /// Every page is laid out for its own lane before it is seen, and stays so until it is gone: sideways, pages only
+    /// ever move sideways.
+    private func updatePlacement() {
         func box(_ anchor: FeedAnchor?) -> MediaPlacement {
             let s = FeedHeaderState()
             s.anchor = anchor
             return chrome.placement(in: view.bounds.size, safeArea: view.safeAreaInsets, state: s)
         }
         let here = box(store.lane.anchor)
-        for t in trail { pages[t.item.id]?.setPlacement(here, animated: false) }
-        for d in PageDirection.allCases { neighbors[d].flatMap { pages[$0.id] }?.setPlacement(box(store.place(toward: d).anchor), animated: false) }
-        settled.flatMap { pages[$0.id] }?.setPlacement(box(headerState.anchor), animated: animated)
+        for t in trail { pages[t.item.id]?.setPlacement(here) }
+        for d in PageDirection.allCases { neighbors[d].flatMap { pages[$0.id] }?.setPlacement(box(store.place(toward: d).anchor)) }
+        settled.flatMap { pages[$0.id] }?.setPlacement(here)
+    }
+
+    /// Each lane's title rides above its own page.
+    private func updateTitles(shift: CGFloat) {
+        let w = view.bounds.width
+        var titles = [(store.lane.anchor, -shift)]
+        if shift > 0, neighbors[.right] != nil { titles.append((store.place(toward: .right).anchor, w - shift)) }
+        if shift < 0, neighbors[.left] != nil { titles.append((store.place(toward: .left).anchor, -w - shift)) }
+        let shown = titles.compactMap { a, x in a.flatMap { abs(x) < w ? FeedHeaderState.LaneTitle(text: $0.label, x: x) : nil } }
+        if headerState.titles != shown { headerState.titles = shown }
     }
 
     /// The header already shows where a tap or swipe is going; the store gets there later.
@@ -241,9 +252,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
 
     private func setHeader(_ anchor: FeedAnchor?, side: Bool) {
         if headerState.inSideLane != side { headerState.inSideLane = side }
-        guard headerState.anchor != anchor else { return }
-        headerState.anchor = anchor
-        updatePlacement(animated: true)
+        if headerState.anchor != anchor { headerState.anchor = anchor }
     }
 
     private func updateStatus() {
@@ -313,6 +322,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         let horizontal = { place(self.neighbors[.left], -1, 0); place(self.neighbors[.right], 1, 0) }
         if axis == .horizontal { vertical(); horizontal() } else { horizontal(); vertical() }
         place(settled, 0, 0)
+        updateTitles(shift: shift.x)
         // The start screen has its own search bar: the header makes way as it comes in.
         if !isImmersive {
             headerContainer.alpha = 1 - min(1, 2 * (pages[FeedItem.start.id].map(shownPart) ?? 0))

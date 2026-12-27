@@ -12,7 +12,7 @@ enum PagerPhysics {
     static let flickVelocity: CGFloat = 300
     /// Critically damped settle, no overshoot (§3). `response` is the spring period in seconds.
     static let verticalResponse: Double = 0.34
-    static let horizontalResponse: Double = 0.36
+    static let horizontalResponse: Double = 0.34
     /// Apple's UIScrollView rubber-band constant (§4).
     static let rubberBand: CGFloat = 0.55
     /// Horizontal wins only when |dx| > |dy| * 1.25: diagonals go vertical (§5).

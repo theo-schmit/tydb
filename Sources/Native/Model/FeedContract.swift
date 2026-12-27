@@ -30,6 +30,10 @@ public final class FeedHeaderState {
     public var topics: [Topic] = []
     /// nil = the random feed (site's "random"); otherwise a topic/search/related anchor.
     public var anchor: FeedAnchor?
+    /// The lanes' title lines, each `x` points off its place: a title slides sideways with its own lane's page.
+    /// nil = just `anchor`'s, in place.
+    var titles: [LaneTitle]?
+    struct LaneTitle: Equatable { var text: String, x: CGFloat }
     /// True while the side lane (horizontal swipe) is showing related/topic items.
     public var inSideLane = false
     public var isImmersive = false

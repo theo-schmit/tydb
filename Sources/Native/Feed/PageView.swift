@@ -116,15 +116,10 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
     private var immersive = false
     private(set) var placement = MediaPlacement(box: .zero)
 
-    /// Animated, the media and the caption under it move together: the header's title line pushes the media down and
-    /// the caption gives up the room.
-    func setPlacement(_ p: MediaPlacement, animated: Bool) {
+    func setPlacement(_ p: MediaPlacement) {
         guard p != placement else { return }
         placement = p
-        guard animated, !item.isStart else { return place() }
-        withAnimation(.smooth(duration: 0.22)) {
-            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) { self.place() }
-        }
+        place()
     }
 
     override func layoutSubviews() { super.layoutSubviews(); place() }

@@ -43,6 +43,10 @@ final class FeedStore {
     /// Branches loaded ahead of the swipe, by seed id, so the side page is already there when the finger moves.
     private var related: [String: Lane] = [:]
     private var relatedLoading: Set<String> = []
+    /// A shuffle kept ready to the left of a feed that did not start from one (an opened link, a topic or search from
+    /// the start screen), so that swiping left always leads back to Random.
+    private var home: (lane: Lane, seed: String)?
+    private var homeTask: Task<(lane: Lane, seed: String), any Error>?
     private(set) var topics: [Topic] = []
     private var topicsLoading = false
     var onChange: () -> Void = {}
@@ -74,7 +78,7 @@ final class FeedStore {
             if startAbove || (depth == 0 && l.activeIndex == 0 && !l.items.isEmpty) { return .start }
             return l.items[safe: l.activeIndex - 1]
         case .left:
-            guard depth > 0 else { return nil }
+            guard depth > 0 else { return homeIndex.flatMap { home?.lane.items[$0] } }
             let parent = lanes[depth - 1]
             return parent.items[safe: parent.activeIndex]
         case .right:
@@ -88,9 +92,32 @@ final class FeedStore {
     func place(toward dir: PageDirection?) -> (anchor: FeedAnchor?, side: Bool) {
         switch dir {
         case .left where depth > 0 && !atStart: return (lanes[depth - 1].anchor, depth > 1)
+        case .left where homeIndex != nil && !atStart: return (nil, false)
         case .right where !atStart: return (reopenableBranch?.anchor ?? item.map { related[$0.id]?.anchor ?? .related(to: $0) }, true)
         default: return (lane.anchor, depth > 0)
         }
+    }
+
+    /// Where the shuffle to the left is entered: its first meme that is not in this feed as well.
+    private var homeIndex: Int? {
+        guard depth == 0, lane.anchor != nil, let home else { return nil }
+        let here = Set(lane.items.map(\.id))
+        return home.lane.items.firstIndex { !here.contains($0.id) }
+    }
+
+    private func fetchHome() async throws {
+        guard home == nil else { return }
+        let task = homeTask ?? Task { [source, seen = seen(through: depth)] in
+            let fresh = UUID().uuidString
+            let page = try await source.page(FeedPageRequest(anchor: nil, seed: fresh, seen: seen))
+            return (Lane(items: page.items, anchorSpent: page.anchorSpent, from: page.from, end: page.end), fresh)
+        }
+        homeTask = task
+        defer { homeTask = nil }
+        let got = try await task.value
+        guard home == nil, !got.lane.items.isEmpty else { return }
+        home = got
+        onChange()
     }
 
     /// Items that turned out to have nothing related.
@@ -127,6 +154,14 @@ final class FeedStore {
         switch dir {
         case .down: lanes[depth].activeIndex += 1
         case .up: lanes[depth].activeIndex -= 1
+        case .left where depth == 0:
+            guard let i = homeIndex, var shuffle = home else { return }
+            shuffle.lane.activeIndex = i
+            lanes[0].seed = shuffle.lane.items[i]       // swiping right again returns to the feed just left
+            lanes[0].forkIndex = i
+            lanes = [shuffle.lane] + lanes.prefix(Self.maxBranches)
+            seed = shuffle.seed
+            home = nil
         case .left: depth -= 1
         case .right:
             if reopenableBranch == nil {
@@ -198,12 +233,11 @@ final class FeedStore {
             guard depth > 0 else { return false }
             if depth > 1 { lanes = [lanes[0], lanes[depth]]; depth = 1 }
         } else {
-            seed = UUID().uuidString
             let here = lane.generation
-            let page = try await source.page(FeedPageRequest(anchor: nil, seed: seed, seen: []))
-            guard !page.items.isEmpty, lane.generation == here else { return false }
-            lanes = [Lane(items: page.items, anchorSpent: page.anchorSpent, from: page.from, end: page.end), lane]
-            depth = 1
+            try await fetchHome()
+            guard home != nil, lane.generation == here else { return false }
+            lanes = [lane]      // the shuffle is what is left of a feed's own lane
+            depth = 0
         }
         onChange()
         return true
@@ -230,7 +264,18 @@ final class FeedStore {
     func ensureLoaded() {
         loadTopics()   // tried again on every turn of a page until it works
         if lane.activeIndex >= lane.items.count - Self.prefetchDistance { load(depth) }
-        if let item, related[item.id] == nil, !barren.contains(item.id), reopenableBranch == nil { loadRelated(item) }
+        if depth == 0, lane.anchor != nil, home == nil, homeTask == nil {
+            let here = lane.generation
+            Task { [weak self] in
+                do { try await self?.fetchHome() } catch {
+                    try? await Task.sleep(for: Self.retryDelay)
+                    if self?.lane.generation == here { self?.ensureLoaded() }
+                }
+            }
+        }
+        // The next one's too: a side swipe right after arriving finds its lane there already.
+        if let item, reopenableBranch == nil { loadRelated(item) }
+        if let next = lane.items[safe: lane.activeIndex + 1] { loadRelated(next) }
     }
 
     /// Seen-list paging like the site: everything in this lane and the lanes to its left.
@@ -267,7 +312,7 @@ final class FeedStore {
     }
 
     private func loadRelated(_ item: FeedItem) {
-        guard !relatedLoading.contains(item.id) else { return }
+        guard related[item.id] == nil, !barren.contains(item.id), !relatedLoading.contains(item.id) else { return }
         relatedLoading.insert(item.id)
         let anchor = FeedAnchor.related(to: item)
         let req = FeedPageRequest(anchor: anchor, seed: seed, seen: seen(through: depth))
@@ -280,11 +325,17 @@ final class FeedStore {
                 if self.item?.id == item.id { self.ensureLoaded() }
                 return
             }
-            guard !page.items.isEmpty else { self.barren.insert(item.id); self.onChange(); return }
+            guard !page.items.isEmpty else { self.barren.insert(item.id); return self.changed(beside: item) }
             self.related[item.id] = Lane(anchor: anchor, items: page.items, anchorSpent: page.anchorSpent, from: page.from, end: page.end)
-            self.onChange()
+            self.changed(beside: item)
         }
     }
+
+    /// What is beside an item matters on screen only while it is the one in view.
+    private func changed(beside item: FeedItem) { if self.item?.id == item.id { onChange() } }
+
+    /// The first related meme of this item and the next.
+    var beside: [FeedItem] { [item, lane.items[safe: lane.activeIndex + 1]].compactMap { $0.flatMap { related[$0.id]?.items.first } } }
 }
 
 fileprivate extension Array {

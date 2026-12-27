@@ -145,6 +145,22 @@ struct DiceGlyph: View {
 
 // MARK: - Header (feed-header.tsx, feed-anchor-chip.tsx, search-input.tsx, topic-marquee.tsx)
 
+/// The title line. On its own, because it is redrawn on every frame of a side swipe and the rest of the header is not.
+private struct LaneTitles: View {
+    let state: FeedHeaderState
+    var body: some View {
+        let titles = state.titles ?? state.anchor.map { [.init(text: $0.label, x: 0)] } ?? []
+        ZStack {
+            ForEach(Array(titles.enumerated()), id: \.offset) { _, t in
+                Text(t.text).font(Inter.bold(14)).foregroundStyle(.white.opacity(0.4)).lineLimit(1)
+                    .frame(maxWidth: .infinity).frame(height: 20).padding(.top, 10)
+                    .accessibilityIdentifier("chrome.anchorLabel")
+                    .offset(x: t.x)
+            }
+        }
+    }
+}
+
 struct FaithfulHeader: View {
     let state: FeedHeaderState
     let actions: FeedActions
@@ -234,12 +250,7 @@ struct FaithfulHeader: View {
             }
             .frame(height: 30)
 
-            if let label {
-                Text(label).font(Inter.bold(14)).foregroundStyle(.white.opacity(0.4)).lineLimit(1)
-                    .frame(maxWidth: .infinity).frame(height: 20).padding(.top, 10)
-                    .accessibilityIdentifier("chrome.anchorLabel")
-                    .transition(.opacity)
-            }
+            LaneTitles(state: state)
         }
         .padding(.top, FaithfulLayout.topGap)
         .padding(.horizontal, FaithfulLayout.gutter)
@@ -248,7 +259,6 @@ struct FaithfulHeader: View {
         .frame(height: 2 * FaithfulLayout.headerReach + FaithfulLayout.headerRow + FaithfulLayout.anchorLine, alignment: .top)
         .onChange(of: searchFocused) { _, on in state.isSearching = on }
         .animation(.spring(duration: 0.2, bounce: 0), value: topicLit)
-        .animation(.easeOut(duration: 0.15), value: label)
         .animation(.spring(duration: 0.3, bounce: 0), value: searchFocused)
     }
 
