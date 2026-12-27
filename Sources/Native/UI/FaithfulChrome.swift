@@ -13,13 +13,13 @@ struct FaithfulChrome: FeedChrome {
     func header(state: FeedHeaderState, actions: FeedActions) -> AnyView {
         AnyView(FaithfulHeader(state: state, actions: actions))
     }
-}
-
-/// The overlays need the header's anchor to know where the media box ends (the topic line pushes it down).
-@MainActor @Observable
-final class ChromeContext {
-    static let shared = ChromeContext()
-    var header: FeedHeaderState?
+    func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement {
+        MediaPlacement(box: FaithfulLayout.mediaRect(in: size, safeTop: safeArea.top, anchored: state.anchor != nil),
+                       alignTop: true, cornerRadius: FaithfulLayout.cornerRadius, controlsInMedia: true)
+    }
+    func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView {
+        AnyView(FaithfulStatus(status: status, retry: retry))
+    }
 }
 
 // MARK: - Type
@@ -227,7 +227,6 @@ struct FaithfulHeader: View {
         .padding(.horizontal, FaithfulLayout.gutter)
         .animation(.spring(duration: 0.4, bounce: 0), value: topicLit)
         .animation(.spring(duration: 0.3, bounce: 0), value: searchFocused)
-        .onAppear { ChromeContext.shared.header = state }
         .fullScreenCover(isPresented: $showSplash) {
             FaithfulSplash(topics: state.topics, actions: actions) { showSplash = false }
         }
@@ -345,17 +344,16 @@ struct FaithfulItemOverlay: View {
     @State private var showOriginal = false
     @State private var confirmed: String?
     private var flags = FlagStore.shared
-    private var context = ChromeContext.shared
 
     init(item: FeedItem, playback: ItemPlayback, actions: FeedActions) { self.item = item; self.playback = playback; self.actions = actions }
 
     var body: some View {
         GeometryReader { geo in
-            let insets = WindowInsets.current
-            let media = FaithfulLayout.mediaRect(in: geo.size, safeTop: insets.top, safeBottom: insets.bottom,
-                                                 anchored: context.header?.anchor != nil, aspect: MediaAspects.shared[item.id])
+            // Until the engine has measured the media, assume it fills its box.
+            let media = playback.mediaRect.isEmpty
+                ? FaithfulLayout.mediaRect(in: geo.size, safeTop: WindowInsets.current.top, anchored: false) : playback.mediaRect
             let top = media.maxY + FaithfulLayout.gutter
-            let height = max(0, geo.size.height - top - FaithfulLayout.controlsHeight(safeBottom: insets.bottom))
+            let height = max(0, geo.size.height - top)
             band
                 .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: height)
                 .position(x: geo.size.width / 2, y: top + height / 2)
@@ -369,7 +367,7 @@ struct FaithfulItemOverlay: View {
     private var band: some View {
         ScrollView {
             meta
-                .padding(10)
+                .padding(10).padding(.bottom, WindowInsets.current.bottom)
                 .scaleEffect(open ? 1 : 0.9, anchor: .top)
         }
         .scrollDisabled(!open)

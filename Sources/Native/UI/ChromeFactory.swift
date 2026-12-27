@@ -12,16 +12,8 @@ public enum ChromeFactory {
     }
 
     /// Chrome that follows `NativeSettings.chromeStyle` by itself: hosts keep their hosting controllers and the views
-    /// swap in place when the "Design" picker changes. (Where the media sits is still the engine's to change.)
+    /// swap in place when the "Design" picker changes. `placement` follows too; the engine only has to lay out again.
     public static func live() -> any FeedChrome { LiveChrome() }
-
-    /// What to show instead of a feed: loading, nothing found, or an error with a retry.
-    public static func status(_ status: FeedStatus, style: ChromeStyle, retry: @escaping () -> Void) -> AnyView {
-        switch style {
-        case .faithful: AnyView(FaithfulStatus(status: status, retry: retry))
-        case .native: AnyView(NativeStatus(status: status, retry: retry))
-        }
-    }
 }
 
 @MainActor
@@ -31,6 +23,13 @@ private struct LiveChrome: FeedChrome {
     }
     func header(state: FeedHeaderState, actions: FeedActions) -> AnyView {
         AnyView(Live { $0.header(state: state, actions: actions) })
+    }
+
+    func placement(in size: CGSize, safeArea: UIEdgeInsets, state: FeedHeaderState) -> MediaPlacement {
+        ChromeFactory.make(NativeSettings.shared.chromeStyle).placement(in: size, safeArea: safeArea, state: state)
+    }
+    func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView {
+        AnyView(Live { $0.status(status, retry: retry) })
     }
 
     private struct Live: View {

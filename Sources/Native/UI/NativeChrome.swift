@@ -12,6 +12,9 @@ struct NativeChrome: FeedChrome {
     func header(state: FeedHeaderState, actions: FeedActions) -> AnyView {
         AnyView(NativeHeader(state: state, actions: actions))
     }
+    func status(_ status: FeedStatus, retry: @escaping () -> Void) -> AnyView {
+        AnyView(NativeStatus(status: status, retry: retry))
+    }
 }
 
 /// Groups neighbouring glass so it blends and morphs on iOS 26; plain content before that.

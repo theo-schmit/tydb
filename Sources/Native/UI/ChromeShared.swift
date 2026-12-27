@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 // OWNED BY THE UI WORKER. What both chrome styles share: caption text rules ported from the site, the session's
-// flag decisions, copy-link, and the faithful media geometry the engine can adopt.
+// flag decisions, copy-link, and the faithful media geometry.
 
 /// The caption fields as the site derives them (components/feed/feed-meta.tsx, lib/transcript.ts).
 enum Caption {
@@ -69,42 +69,19 @@ enum ChromeClipboard {
     @MainActor static func copyLink(_ item: FeedItem) { UIPasteboard.general.url = item.pageURL }
 }
 
-/// Media aspect ratios (width / height) by item id. `FeedItem` carries no dimensions, so whoever draws the media
-/// reports them once known (poster size or the player's presentation size); the faithful caption then sits right under
-/// the picture, as on the site. Unknown = the full box.
-@MainActor @Observable
-public final class MediaAspects {
-    public static let shared = MediaAspects()
-    private var byID: [String: CGFloat] = [:]
-    public subscript(id: String) -> CGFloat? {
-        get { byID[id] }
-        set { if byID[id] != newValue { byID[id] = newValue } }
-    }
-    /// Convenience for a natural size; ignores empty ones.
-    public func report(_ size: CGSize, for id: String) {
-        if size.width > 0, size.height > 0 { self[id] = size.width / size.height }
-    }
-}
-
-/// The site's phone layout: the media hugging its own shape in a capped box under the header, the metadata below it.
-/// The engine places media with `mediaRect` (faithful style, not immersive) so the caption lands right under it.
+/// The site's phone layout: the media in a capped box under the header, the metadata right below it (feed-client.tsx).
 public enum FaithfulLayout {
     public static let gutter: CGFloat = 10, headerRow: CGFloat = 30, topGap: CGFloat = 5, cornerRadius: CGFloat = 17.385
-    /// feed-client.tsx: the media starts 42pt under the header's top gap, 30pt lower with the topic line showing.
+    /// The media starts 42pt under the header's top gap, 30pt lower with the topic line showing.
     static let mediaTop: CGFloat = 47, anchorLine: CGFloat = 30
-    /// feed-client.tsx META_MIN: kept for the text whatever the media's shape.
+    /// META_MIN: kept for the text whatever the media's shape.
     static let metaMin: CGFloat = 210
-    /// The engine's player controls row above the safe area. The site has no such row; the media gives up the room.
-    public static func controlsHeight(safeBottom: CGFloat) -> CGFloat { max(safeBottom, 8) + 36 }
 
-    public static func mediaRect(in size: CGSize, safeTop: CGFloat, safeBottom: CGFloat, anchored: Bool, aspect: CGFloat? = nil) -> CGRect {
+    public static func mediaRect(in size: CGSize, safeTop: CGFloat, anchored: Bool) -> CGRect {
         let top = safeTop + mediaTop + (anchored ? anchorLine : 0)
         // --media-cap: 55.3svh + 71px - 5px.
-        let cap = max(120, min(size.height * 0.553 + 66, size.height - top - controlsHeight(safeBottom: safeBottom) - metaMin))
-        let full = size.width - 2 * gutter
-        guard let aspect, aspect > 0 else { return CGRect(x: gutter, y: top, width: full, height: cap) }
-        let width = min(full, cap * aspect)
-        return CGRect(x: (size.width - width) / 2, y: top, width: width, height: width / aspect)
+        let height = max(120, min(size.height * 0.553 + 66, size.height - top - metaMin))
+        return CGRect(x: gutter, y: top, width: size.width - 2 * gutter, height: height)
     }
 }
 
@@ -126,11 +103,4 @@ extension View {
                 .overlay(shape.stroke(.white.opacity(0.14), lineWidth: 0.5))
         }
     }
-}
-
-/// What the feed can be doing instead of showing items. The engine draws it with `ChromeFactory.status`.
-public enum FeedStatus: Equatable {
-    case loading
-    case empty
-    case error(String)
 }

@@ -18,8 +18,7 @@ struct ChromePreview: View {
         let style = NativeSettings.shared.chromeStyle
         ZStack(alignment: .topLeading) {
             if let s = Self.arg("-tydbPreviewStatus") {
-                ChromeFactory.status(s == "error" ? .error("The Internet connection appears to be offline.") : s == "empty" ? .empty : .loading,
-                                     style: style) { log.text = "retry" }
+                ChromeFactory.live().status(s == "error" ? .error("The Internet connection appears to be offline.") : s == "empty" ? .empty : .loading) { log.text = "retry" }
             } else {
                 Host(log: log, style: style)
             }
@@ -87,7 +86,7 @@ final class PreviewLog { var text = "ready"; var menu = false }
 private final class PreviewController: UIViewController {
     let log: PreviewLog, state = FeedHeaderState(), item = ChromePreview.item
     var style = NativeSettings.shared.chromeStyle { didSet { view.setNeedsLayout() } }
-    private let media = UIImageView()
+    private let media = UIImageView(), chrome = ChromeFactory.live(), playback = ItemPlayback(item: ChromePreview.item)
     private var overlayBox = Passthrough(), headerBox = Passthrough()
     private let mute = PreviewController.icon("speaker.wave.2.fill"), full = PreviewController.icon("arrow.up.left.and.arrow.down.right")
     private let bar = UIView(), time = UILabel()
@@ -125,8 +124,7 @@ private final class PreviewController: UIViewController {
         a.save = { [log] in log.text = "save:\($0.id)" }
         a.openMenu = { [log] in log.menu = true }
 
-        let playback = ItemPlayback(item: item); playback.isActive = true; playback.isPlaying = true; playback.duration = 24; playback.currentTime = 9
-        let chrome = ChromeFactory.live()
+        playback.isActive = true; playback.isPlaying = true; playback.duration = 24; playback.currentTime = 9
         host(chrome.itemOverlay(item: item, playback: playback, actions: a), in: overlayBox, fill: true)
         host(chrome.header(state: state, actions: a), in: headerBox, fill: false)
 
@@ -137,7 +135,7 @@ private final class PreviewController: UIViewController {
         if ChromePreview.arg("-tydbPreviewImmersive") == "1" { state.isImmersive = true; overlayBox.isHidden = true; headerBox.isHidden = true }
 
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        Task { if let image = await ChromePreview.still(item) { media.image = image; MediaAspects.shared.report(image.size, for: item.id); relayout() } }
+        Task { if let image = await ChromePreview.still(item) { media.image = image; relayout() } }
     }
 
     /// A tap that reached the page rather than the chrome.
@@ -168,14 +166,21 @@ private final class PreviewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let b = view.bounds, s = view.safeAreaInsets
-        let boxed = style == .faithful && !state.isImmersive
-        media.frame = boxed ? FaithfulLayout.mediaRect(in: b.size, safeTop: s.top, safeBottom: s.bottom, anchored: state.anchor != nil, aspect: MediaAspects.shared[item.id]) : b
-        media.layer.cornerRadius = boxed ? FaithfulLayout.cornerRadius : 0
-        let y = b.height - max(s.bottom, 8) - 36
-        full.frame = CGRect(x: b.width - 44, y: y, width: 36, height: 36)
+        let place = state.isImmersive ? MediaPlacement(box: b) : chrome.placement(in: b.size, safeArea: s, state: state)
+        var fit = place.box
+        if let size = media.image?.size {
+            fit = AVMakeRect(aspectRatio: size, insideRect: place.box)
+            if place.alignTop { fit.origin.y = place.box.minY }
+        }
+        media.frame = fit
+        media.layer.cornerRadius = place.cornerRadius
+        playback.mediaRect = fit
+        let right = place.controlsInMedia ? fit.maxX : b.width, left = place.controlsInMedia ? fit.minX : 0
+        let y = place.controlsInMedia ? fit.maxY - 36 - 4 : b.height - max(s.bottom, 8) - 36
+        full.frame = CGRect(x: right - 44, y: y, width: 36, height: 36)
         mute.frame = full.frame.offsetBy(dx: -36, dy: 0)
         time.frame = CGRect(x: mute.frame.minX - 40, y: y, width: 40, height: 36)
-        bar.frame = CGRect(x: 14, y: y + 16.5, width: time.frame.minX - 22, height: 3)
+        bar.frame = CGRect(x: left + 14, y: y + 16.5, width: time.frame.minX - 22 - left, height: 3)
     }
 }
 
