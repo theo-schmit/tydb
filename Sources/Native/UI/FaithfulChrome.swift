@@ -1,0 +1,512 @@
+import CoreText
+import SwiftUI
+
+// OWNED BY THE UI WORKER. The faithful adaptation: the tyDB website's phone design (Figma "EpicDB" as built in
+// components/feed/*), re-set in SwiftUI. Sizes, weights and opacities are the site's; comments name the source.
+
+@MainActor
+struct FaithfulChrome: FeedChrome {
+    init() { Inter.register() }
+    func itemOverlay(item: FeedItem, playback: ItemPlayback, actions: FeedActions) -> AnyView {
+        AnyView(FaithfulItemOverlay(item: item, playback: playback, actions: actions))
+    }
+    func header(state: FeedHeaderState, actions: FeedActions) -> AnyView {
+        AnyView(FaithfulHeader(state: state, actions: actions))
+    }
+}
+
+/// The overlays need the header's anchor to know where the media box ends (the topic line pushes it down).
+@MainActor @Observable
+final class ChromeContext {
+    static let shared = ChromeContext()
+    var header: FeedHeaderState?
+}
+
+// MARK: - Type
+
+/// The site sets everything in Inter (next/font), the wordmark in Helvetica Neue. Fixed sizes, like the site.
+enum Inter {
+    static func register() {
+        guard !registered else { return }
+        registered = true
+        for face in ["Light", "Regular", "Medium", "SemiBold", "Bold"] {
+            if let url = Bundle.main.url(forResource: "Inter-\(face)", withExtension: "ttf") {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
+        }
+    }
+    nonisolated(unsafe) private static var registered = false
+    static func light(_ s: CGFloat) -> Font { .custom("Inter-Light", fixedSize: s) }
+    static func regular(_ s: CGFloat) -> Font { .custom("Inter-Regular", fixedSize: s) }
+    static func medium(_ s: CGFloat) -> Font { .custom("Inter-Medium", fixedSize: s) }
+    static func semibold(_ s: CGFloat) -> Font { .custom("Inter-SemiBold", fixedSize: s) }
+    static func bold(_ s: CGFloat) -> Font { .custom("Inter-Bold", fixedSize: s) }
+}
+
+// MARK: - Icons (the site's own SVG geometry)
+
+/// Absolute-command SVG path data (M L H V C Z, implicit repeats) in a square `box`, scaled into the frame.
+struct SVGPath: Shape {
+    let d: String
+    var box: CGFloat = 16
+
+    func path(in rect: CGRect) -> Path {
+        let k = min(rect.width, rect.height) / box
+        let ox = rect.midX - box * k / 2, oy = rect.midY - box * k / 2
+        var p = Path()
+        var nums: [CGFloat] = [], cmd: Character = "M", cur = CGPoint.zero
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * k, y: oy + y * k) }
+        func flush() {
+            var i = 0
+            func take(_ n: Int) -> [CGFloat]? { guard i + n <= nums.count else { return nil }; defer { i += n }; return Array(nums[i..<i + n]) }
+            repeat {
+                switch cmd {
+                case "M": guard let v = take(2) else { return }; cur = CGPoint(x: v[0], y: v[1]); p.move(to: pt(v[0], v[1])); cmd = "L"
+                case "L": guard let v = take(2) else { return }; cur = CGPoint(x: v[0], y: v[1]); p.addLine(to: pt(v[0], v[1]))
+                case "H": guard let v = take(1) else { return }; cur.x = v[0]; p.addLine(to: pt(cur.x, cur.y))
+                case "V": guard let v = take(1) else { return }; cur.y = v[0]; p.addLine(to: pt(cur.x, cur.y))
+                case "C": guard let v = take(6) else { return }; cur = CGPoint(x: v[4], y: v[5])
+                    p.addCurve(to: pt(v[4], v[5]), control1: pt(v[0], v[1]), control2: pt(v[2], v[3]))
+                case "Z": p.closeSubpath(); return
+                default: return
+                }
+            } while i < nums.count
+        }
+        var token = ""
+        func endNumber() { if let v = Double(token) { nums.append(v) }; token = "" }
+        for ch in d {
+            if ch.isLetter && ch != "e" {
+                endNumber(); flush(); nums = []; cmd = ch
+                if ch == "Z" { flush() }
+            } else if ch == "-" && !token.isEmpty && token.last != "e" {
+                endNumber(); token = "-"
+            } else if ch == " " || ch == "," {
+                endNumber()
+            } else {
+                token.append(ch)
+            }
+        }
+        endNumber(); flush()
+        return p
+    }
+}
+
+/// The paths from media-actions.tsx, review-actions.tsx, search-input.tsx, view-toggle.tsx and topic-tag.tsx.
+/// Transforms are baked in; the share glyph's arcs are rewritten as cubics.
+enum SiteIcon {
+    static let link = "M6.667 8.667C6.953 9.05 7.318 9.367 7.738 9.596C8.157 9.825 8.621 9.961 9.098 9.995C9.575 10.029 10.053 9.961 10.501 9.794C10.949 9.627 11.355 9.365 11.693 9.027L13.693 7.027C14.301 6.398 14.637 5.556 14.629 4.682C14.621 3.808 14.271 2.972 13.653 2.354C13.035 1.736 12.199 1.386 11.325 1.378C10.451 1.37 9.609 1.706 8.98 2.314L7.833 3.454M9.333 7.334C9.047 6.951 8.682 6.634 8.262 6.405C7.843 6.176 7.379 6.04 6.902 6.006C6.425 5.971 5.947 6.04 5.499 6.207C5.051 6.374 4.645 6.636 4.307 6.974L2.307 8.974C1.699 9.602 1.364 10.444 1.371 11.318C1.379 12.192 1.729 13.028 2.347 13.646C2.965 14.264 3.801 14.615 4.675 14.623C5.549 14.63 6.391 14.294 7.02 13.687L8.16 12.547"
+    static let download = "M14 10V12.667C14 13.02 13.86 13.359 13.61 13.61C13.359 13.86 13.02 14 12.667 14H3.333C2.98 14 2.641 13.86 2.391 13.61C2.14 13.359 2 13.02 2 12.667V10M4.667 6.667L8 10L11.333 6.667M8 10V2"
+    static let share = "M8 9.5V1.25M5.25 4L8 1.25L10.75 4M5.75 6.25H4.5C3.81 6.25 3.25 6.81 3.25 7.5V13.25C3.25 13.94 3.81 14.5 4.5 14.5H11.5C12.19 14.5 12.75 13.94 12.75 13.25V7.5C12.75 6.81 12.19 6.25 11.5 6.25H10.25"
+    static let check = "M13.333 4L6 11.333L2.667 8"
+    static let flag = "M3 14.5V2.5M3 2.5H11.5L9.5 5.5L11.5 8.5H3"
+    static let flagFill = "M3 2.5H11.5L9.5 5.5L11.5 8.5H3Z"
+    // 25pt canvas, Feather.
+    static let search = "M21.875 21.875L17.344 17.344M19.792 11.458C19.792 16.061 16.061 19.792 11.458 19.792C6.856 19.792 3.125 16.061 3.125 11.458C3.125 6.856 6.856 3.125 11.458 3.125C16.061 3.125 19.792 6.856 19.792 11.458Z"
+    static let close = "M18.75 6.25L6.25 18.75M6.25 6.25L18.75 18.75"
+    static let chevronUp = "M6.25 15.625L12.5 9.375L18.75 15.625"
+    static let more = "M12.5 13.5C13.05 13.5 13.5 13.05 13.5 12.5C13.5 11.95 13.05 11.5 12.5 11.5C11.95 11.5 11.5 11.95 11.5 12.5C11.5 13.05 11.95 13.5 12.5 13.5ZM19.5 13.5C20.05 13.5 20.5 13.05 20.5 12.5C20.5 11.95 20.05 11.5 19.5 11.5C18.95 11.5 18.5 11.95 18.5 12.5C18.5 13.05 18.95 13.5 19.5 13.5ZM5.5 13.5C6.05 13.5 6.5 13.05 6.5 12.5C6.5 11.95 6.05 11.5 5.5 11.5C4.95 11.5 4.5 11.95 4.5 12.5C4.5 13.05 4.95 13.5 5.5 13.5Z"
+    // 20pt / 24pt canvases (topic-tag.tsx).
+    static let clock = "M10 5V10L13.333 11.667M18.333 10C18.333 14.602 14.602 18.333 10 18.333C5.398 18.333 1.667 14.602 1.667 10C1.667 5.398 5.398 1.667 10 1.667C14.602 1.667 18.333 5.398 18.333 10Z"
+    static let diceBox = "M18 3.75H6C4.757 3.75 3.75 4.757 3.75 6V18C3.75 19.243 4.757 20.25 6 20.25H18C19.243 20.25 20.25 19.243 20.25 18V6C20.25 4.757 19.243 3.75 18 3.75Z"
+    static let chevronDown = "M6 9L12 15L18 9"
+}
+
+/// A stroked site icon. `weight` is the SVG stroke width in canvas units.
+struct SiteGlyph: View {
+    let d: String
+    var box: CGFloat = 16
+    var weight: CGFloat = 1.5
+    var size: CGFloat = 22
+    var body: some View {
+        SVGPath(d: d, box: box)
+            .stroke(style: StrokeStyle(lineWidth: weight * size / box, lineCap: .round, lineJoin: .round))
+            .frame(width: size, height: size)
+    }
+}
+
+/// Phosphor DiceFive: the box plus five pips.
+struct DiceGlyph: View {
+    var body: some View {
+        ZStack {
+            SiteGlyph(d: SiteIcon.diceBox, box: 24, weight: 1.5, size: 24)
+            Canvas { ctx, size in
+                let k = size.width / 24
+                for (x, y) in [(8.625, 8.625), (15.375, 8.625), (8.625, 15.375), (12, 12), (15.375, 15.375)] {
+                    ctx.fill(Path(ellipseIn: CGRect(x: (x - 1.125) * k, y: (y - 1.125) * k, width: 2.25 * k, height: 2.25 * k)), with: .foreground)
+                }
+            }
+            .frame(width: 24, height: 24)
+        }
+    }
+}
+
+// MARK: - Header (feed-header.tsx, feed-anchor-chip.tsx, search-input.tsx, topic-marquee.tsx)
+
+struct FaithfulHeader: View {
+    let state: FeedHeaderState
+    let actions: FeedActions
+    @State private var query = ""
+    @State private var showSplash = false
+    @FocusState private var searchFocused: Bool
+    @Namespace private var thumb
+    private var queue = ShareQueue.shared
+
+    init(state: FeedHeaderState, actions: FeedActions) { self.state = state; self.actions = actions }
+
+    private var label: String? { state.anchor?.label }
+    /// "topic" is lit while the search is open or the feed follows anything (feed-anchor-chip.tsx).
+    private var topicLit: Bool { searchFocused || state.anchor != nil || state.inSideLane }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button { showSplash = true } label: {
+                    SiteGlyph(d: SiteIcon.chevronUp, box: 25, weight: 2.083, size: 25).foregroundStyle(.white.opacity(0.3))
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back to the start screen").accessibilityIdentifier("chrome.topics")
+                .padding(.trailing, 5)
+
+                HStack(spacing: 5) {
+                    pill("random", lit: !topicLit, id: "chrome.random") { actions.selectAnchor(nil) }
+                    pill("topic", lit: topicLit, id: "chrome.topic") { actions.openSideLane() }
+                }
+
+                ZStack(alignment: .bottom) {
+                    TextField("", text: $query)
+                        .font(Inter.medium(16)).foregroundStyle(.white).tint(.white)
+                        .focused($searchFocused).submitLabel(.search)
+                        .onSubmit(submit)
+                        .padding(.leading, 10).padding(.trailing, 10).frame(height: 30)
+                        .opacity(searchFocused ? 1 : 0)
+                        .accessibilityIdentifier("chrome.searchField")
+                    Rectangle().fill(.white.opacity(0.5)).frame(height: 1).padding(.horizontal, 10)
+                        .scaleEffect(x: searchFocused ? 1 : 0, anchor: .trailing).opacity(searchFocused ? 1 : 0)
+                }
+                .frame(maxWidth: .infinity)
+
+                Button {
+                    if !searchFocused { query = state.anchor?.kind == .search ? (label ?? "") : ""; searchFocused = true }
+                    else if query.isEmpty { searchFocused = false } else { query = "" }
+                } label: {
+                    SiteGlyph(d: searchFocused ? SiteIcon.close : SiteIcon.search, box: 25, weight: 2.083, size: 25)
+                        .foregroundStyle(.white.opacity(0.3)).frame(width: 30, height: 30).contentShape(Rectangle())
+                        .rotationEffect(.degrees(searchFocused ? 90 : 0))
+                }
+                .accessibilityLabel(searchFocused ? "Clear search" : "Search").accessibilityIdentifier("chrome.search")
+
+                // Where the site has its auto-scroll and view switches: the app's menu, at the same icon weight.
+                if !searchFocused {
+                    Button(action: actions.openMenu) {
+                        HStack(spacing: 2) {
+                            SiteGlyph(d: SiteIcon.more, box: 25, weight: 1.4, size: 25)
+                            if queue.pendingCount > 0 {
+                                Text("\(queue.pendingCount)").font(Inter.light(11)).monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(.white.opacity(0.3))
+                        .overlay(alignment: .topTrailing) {
+                            if queue.hasFailedItems { Circle().fill(.red).frame(width: 6, height: 6) }
+                        }
+                        .frame(minWidth: 25, minHeight: 30).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("tyDB Menu").accessibilityIdentifier("chrome.menu")
+                    .padding(.leading, 15)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .frame(height: 30)
+
+            if let label {
+                Text(label).font(Inter.bold(14)).foregroundStyle(.white.opacity(0.4)).lineLimit(1)
+                    .frame(maxWidth: .infinity).frame(height: 20).padding(.top, 10)
+                    .accessibilityIdentifier("chrome.anchorLabel")
+            }
+        }
+        .padding(.top, FaithfulLayout.topGap)
+        .padding(.horizontal, FaithfulLayout.gutter)
+        .animation(.spring(duration: 0.4, bounce: 0), value: topicLit)
+        .animation(.spring(duration: 0.3, bounce: 0), value: searchFocused)
+        .onAppear { ChromeContext.shared.header = state }
+        .fullScreenCover(isPresented: $showSplash) {
+            FaithfulSplash(topics: state.topics, actions: actions) { showSplash = false }
+        }
+    }
+
+    private func submit() {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchFocused = false
+        guard !q.isEmpty else { return }
+        actions.selectAnchor(FeedAnchor(kind: .search, key: q, label: q))
+    }
+
+    /// Lit: Figma's Topic Tag recipe, a 50% white thumb that slides between the pills, the word in black hard-light.
+    private func pill(_ word: String, lit: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(word).font(Inter.semibold(14))
+                .foregroundStyle(lit ? Color.black : .white.opacity(0.5))
+                .blendMode(lit ? .hardLight : .normal)
+                .padding(.horizontal, 10).frame(height: 30)
+                .background {
+                    if lit { RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.5)).matchedGeometryEffect(id: "thumb", in: thumb) }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(lit ? .isSelected : [])
+    }
+}
+
+// MARK: - Splash: where the site keeps its topics (splash.tsx, topic-tag.tsx)
+
+struct FaithfulSplash: View {
+    let topics: [Topic]
+    let actions: FeedActions
+    let dismiss: () -> Void
+    @State private var query = ""
+    @State private var nudge = false
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        SiteGlyph(d: SiteIcon.search, box: 25, weight: 2.083, size: 22).foregroundStyle(.white.opacity(0.5))
+                        TextField("", text: $query, prompt: Text("Search memes or descriptions").foregroundStyle(.white.opacity(0.45)))
+                            .font(Inter.regular(16)).foregroundStyle(.white).tint(.white)
+                            .submitLabel(.search).onSubmit {
+                                let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !q.isEmpty else { return }
+                                actions.selectAnchor(FeedAnchor(kind: .search, key: q, label: q)); dismiss()
+                            }
+                    }
+                    .padding(.horizontal, 16).frame(height: 44)
+                    .background(Capsule().fill(.white.opacity(0.07)))
+                    .overlay(Capsule().stroke(.white.opacity(0.15), lineWidth: 1))
+                    .padding(.horizontal, 20).padding(.top, 12)
+
+                    Spacer()
+                    Text("tyDB").font(.custom("HelveticaNeue-Bold", fixedSize: 60)).foregroundStyle(.white.opacity(0.5))
+                        .accessibilityIdentifier("chrome.wordmark")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 20) {
+                            tag("Random", icon: AnyView(DiceGlyph())) { actions.selectAnchor(nil); dismiss() }
+                            ForEach(topics) { t in
+                                tag(t.label, icon: t.id == "latest" ? AnyView(SiteGlyph(d: SiteIcon.clock, box: 20, weight: 1.75, size: 20)) : nil) {
+                                    actions.selectAnchor(FeedAnchor(kind: .topic, key: t.id, label: t.label)); dismiss()
+                                }
+                            }
+                        }
+                        // Random and Latest centred, the rest running off to the right.
+                        .padding(.horizontal, max(0, geo.size.width / 2 - 133))
+                    }
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.23),
+                                                 .init(color: .black, location: 0.745), .init(color: .clear, location: 1)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .padding(.top, 22)
+                    Spacer()
+                    Button(action: dismiss) {
+                        SiteGlyph(d: SiteIcon.chevronDown, box: 24, weight: 2, size: 24).foregroundStyle(.white)
+                            .offset(y: nudge ? 6 : 0).padding(10).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Into the feed").accessibilityIdentifier("chrome.splashDown")
+                    .padding(.bottom, 24)
+                }
+            }
+        }
+        .onAppear { withAnimation(.easeInOut(duration: 0.6).repeatForever().delay(1.4)) { nudge = true } }
+    }
+
+    /// Splash size: 45pt tall, at least 123 wide, 10pt corners, a 30% white hairline; label 14 semibold at 50%.
+    private func tag(_ label: String, icon: AnyView?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) { if let icon { icon }; Text(label).font(Inter.semibold(14)) }
+                .foregroundStyle(.white).opacity(0.5).blendMode(.hardLight)
+                .padding(.horizontal, 16).frame(minWidth: 123, minHeight: 45)
+                .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.01)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.3), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chrome.tag.\(label)")
+    }
+}
+
+// MARK: - Caption (feed-meta.tsx MetaColumn + FeedMeta, media-actions.tsx, review-actions.tsx)
+
+struct FaithfulItemOverlay: View {
+    let item: FeedItem
+    let playback: ItemPlayback
+    let actions: FeedActions
+    /// The phone's two states: quiet (90%, half strength, faded, not scrollable) and open. A tap swaps them.
+    @State private var open = false
+    @State private var showOriginal = false
+    @State private var confirmed: String?
+    private var flags = FlagStore.shared
+    private var context = ChromeContext.shared
+
+    init(item: FeedItem, playback: ItemPlayback, actions: FeedActions) { self.item = item; self.playback = playback; self.actions = actions }
+
+    var body: some View {
+        GeometryReader { geo in
+            let insets = WindowInsets.current
+            let media = FaithfulLayout.mediaRect(in: geo.size, safeTop: insets.top, safeBottom: insets.bottom,
+                                                 anchored: context.header?.anchor != nil)
+            let top = media.maxY + FaithfulLayout.gutter
+            band
+                .frame(width: geo.size.width - 2 * FaithfulLayout.gutter, height: max(0, geo.size.height - top))
+                .background(Color.black)
+                .position(x: geo.size.width / 2, y: top + max(0, geo.size.height - top) / 2)
+        }
+        .ignoresSafeArea()
+        .opacity(playback.isScrubbing ? 0.4 : 1)
+        .animation(.easeOut(duration: 0.3), value: open)
+        .onChange(of: playback.isActive) { _, active in if !active { open = false } }
+    }
+
+    private var band: some View {
+        ScrollView {
+            meta
+                .padding(10)
+                .scaleEffect(open ? 1 : 0.9, anchor: .top)
+        }
+        .scrollDisabled(!open)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .overlay {
+            // Figma's quiet-state fade: clear for the first 59% of the box, then down to the ground.
+            LinearGradient(stops: [.init(color: .clear, location: 0.59), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                .opacity(open ? 0 : 1).allowsHitTesting(false)
+        }
+        .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.85), .init(color: .black.opacity(open ? 0 : 1), location: 1)],
+                             startPoint: .top, endPoint: .bottom))
+        .contentShape(Rectangle())
+        .onTapGesture { open.toggle() }
+        .accessibilityIdentifier("chrome.caption")
+    }
+
+    private var dim: Double { open ? 1 : 0.5 }
+
+    private var meta: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 20) {
+                HStack(spacing: 8) {
+                    label(item.id).opacity(dim)
+                    let flagged = flags.flagged.contains(item.id)
+                    actionButton(id: "chrome.flag", label: flagged ? "Flagged for review" : "Flag for review", lit: flagged) {
+                        flags.flag(item, actions)
+                    } icon: {
+                        ZStack {
+                            if flagged { SVGPath(d: SiteIcon.flagFill).fill().frame(width: 22, height: 22) }
+                            SiteGlyph(d: SiteIcon.flag)
+                        }
+                    }
+                    .disabled(flagged)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    actionButton(id: "chrome.copyLink", label: "Copy link", lit: confirmed == "link") {
+                        ChromeClipboard.copyLink(item); confirm("link")
+                    } icon: { SiteGlyph(d: confirmed == "link" ? SiteIcon.check : SiteIcon.link) }
+                    actionButton(id: "chrome.save", label: "Download", lit: confirmed == "save") {
+                        actions.save(item); confirm("save")
+                    } icon: { SiteGlyph(d: confirmed == "save" ? SiteIcon.check : SiteIcon.download) }
+                    actionButton(id: "chrome.share", label: "Share", lit: false) { actions.share(item) } icon: { SiteGlyph(d: SiteIcon.share) }
+                }
+                .padding(.trailing, -11)
+            }
+            .padding(.vertical, -8)
+
+            Text(Caption.title(item)).font(Inter.bold(16)).foregroundStyle(.white).lineSpacing(4.5)
+                .padding(.top, 5).opacity(dim)
+                .accessibilityIdentifier("chrome.title")
+
+            if let t = Caption.transcripts(item) {
+                block {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        label(showOriginal && t.original != nil ? "transcript · \(item.transcriptLanguage ?? "original")" : "transcript")
+                        if t.original != nil {
+                            Button { showOriginal.toggle() } label: {
+                                Text(showOriginal ? "show English" : "show original" + (item.transcriptLanguage.map { " (\($0))" } ?? ""))
+                                    .font(Inter.light(14)).foregroundStyle(.white.opacity(0.6))
+                                    .underline(color: .white.opacity(0.3))
+                            }
+                            .buttonStyle(.plain).accessibilityIdentifier("chrome.transcriptToggle")
+                        }
+                    }
+                    para(showOriginal ? (t.original ?? t.english) : t.english).accessibilityIdentifier("chrome.transcript")
+                }
+            }
+            if let song = Caption.song(item) {
+                block { label("song"); para(song) }
+            }
+            if let d = item.description {
+                block { label("description"); para(d) }
+            }
+            // The stat pair sits last on a phone; the native contract has no upload date, so media type only.
+            VStack(alignment: .leading, spacing: 0) { label("media type"); para(item.mediaType.rawValue) }
+                .padding(.top, 5).opacity(dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func block<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 0, content: content).padding(.top, 10).opacity(dim)
+    }
+
+    /// Inter Light 14/20 at 80% — every label and the id.
+    private func label(_ s: String) -> some View {
+        Text(s).font(Inter.light(14)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).frame(minHeight: 20)
+    }
+
+    /// Inter Regular 16/24, markdown with Inter Bold for strong runs.
+    private func para(_ s: String) -> some View {
+        Text(Caption.markdown(s, bold: Inter.bold(16))).font(Inter.regular(16)).foregroundStyle(.white).lineSpacing(4.6)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A 44pt round target around a 22pt mark; rest white 60%, the check and lit flag at full.
+    private func actionButton<I: View>(id: String, label: String, lit: Bool, action: @escaping () -> Void, @ViewBuilder icon: () -> I) -> some View {
+        Button(action: action) {
+            icon().foregroundStyle(.white.opacity(lit ? 1 : 0.6)).frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+
+    private func confirm(_ which: String) {
+        confirmed = which
+        Task { try? await Task.sleep(for: .milliseconds(1600)); if confirmed == which { confirmed = nil } }
+    }
+}
+
+// MARK: - Status (feed-client.tsx's empty column)
+
+struct FaithfulStatus: View {
+    let status: FeedStatus
+    let retry: () -> Void
+    var body: some View {
+        VStack(spacing: 12) {
+            switch status {
+            case .loading:
+                Text("Loading…").font(Inter.regular(16)).foregroundStyle(.white.opacity(0.4))
+            case .empty:
+                Text("Nothing here yet.").font(Inter.regular(16)).foregroundStyle(.white.opacity(0.4))
+            case .error(let message):
+                Text("Can't reach tyDB").font(Inter.semibold(18)).foregroundStyle(.white.opacity(0.9))
+                Text(message).font(Inter.regular(14)).foregroundStyle(.white.opacity(0.45)).multilineTextAlignment(.center)
+                Button(action: retry) {
+                    Text("Try again").font(Inter.medium(14)).foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 16).padding(.vertical, 8).background(Capsule().fill(.white.opacity(0.1)))
+                }
+                .buttonStyle(.plain).padding(.top, 8).accessibilityIdentifier("chrome.retry")
+            }
+        }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black)
+        .onAppear { Inter.register() }
+    }
+}
