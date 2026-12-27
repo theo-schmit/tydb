@@ -11,6 +11,12 @@ struct MemeWidgetEntry: TimelineEntry {
 
 struct MemeTimelineProvider: TimelineProvider {
     static let batchCount = 12
+    static let slot: TimeInterval = 3600
+    /// Looking for other people's rerolls between hourly switches. With the check just after each switch
+    /// that is 3 reloads an hour by day and 1 by night, about 58 a day; iOS allows a widget 40 to 70.
+    static let checkInterval: TimeInterval = 20 * 60
+    static let quietHours = 0..<7
+    static let retryInterval: TimeInterval = 15 * 60
     /// Lightweight entry count returned on the Reroll fast-path so SpringBoard archives
     /// only 4 views instead of 60, cutting tap-to-swap latency dramatically.
     static let rerollFastPathEntryCount = 4
@@ -28,7 +34,7 @@ struct MemeTimelineProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (MemeWidgetEntry) -> Void) {
-        if let cached = store.loadCachedMemes().first {
+        if let cached = store.sharedState?.shown(at: .now).meme ?? store.loadCachedMemes().first {
             let image = store.loadImage(for: cached.id)
             completion(MemeWidgetEntry(date: .now, meme: cached, image: image, isPlaceholder: false))
             return
@@ -42,7 +48,9 @@ struct MemeTimelineProvider: TimelineProvider {
         let store = self.store
         let finish = SendableClosure(completion)
         Task {
-            if let fetched = try? await store.fetchBatch(count: 1).first {
+            var fetched = try? await store.fetchShared().meme
+            if fetched == nil { fetched = try? await store.fetchBatch(count: 1).first }
+            if let fetched {
                 let image = store.loadImage(for: fetched.id)
                 finish.call(MemeWidgetEntry(date: .now, meme: fetched, image: image, isPlaceholder: false))
             } else {
@@ -64,12 +72,10 @@ struct MemeTimelineProvider: TimelineProvider {
     static func buildTimeline(
         store: MemeWidgetStore,
         sharedStore: WidgetSharedStore = .shared,
-        now: Date
+        now: Date,
+        jitter: TimeInterval = .random(in: 5...60)
     ) async -> Timeline<MemeWidgetEntry> {
-        let interval = sharedStore.widgetRefreshInterval
-        let entryInterval = interval.timeInterval
-
-        // Fast-path after a Reroll tap: return a lightweight 4-entry timeline immediately from
+        // Fast-path after a Reroll tap on a server without the shared widget: return a lightweight 4-entry timeline immediately from
         // already-cached JPEGs (zero network, only <= 4 images loaded) so SpringBoard swaps ASAP.
         if let pinnedId = store.consumeRerollFastPath() ?? sharedStore.pinnedWidgetMemeId {
             sharedStore.pinnedWidgetMemeId = nil
@@ -81,12 +87,30 @@ struct MemeTimelineProvider: TimelineProvider {
 
                 return makeCyclingTimeline(
                     memes: ordered,
-                    interval: interval,
                     store: store,
                     now: now,
                     entryCountOverride: rerollFastPathEntryCount
                 )
             }
+        }
+
+        let saved = store.sharedState
+        if let saved, saved.isFresh(at: now) {
+            return sharedTimeline(saved, store: store, now: now, jitter: jitter)
+        }
+        do {
+            let state = try await store.fetchShared()
+            return sharedTimeline(state, store: store, now: now, jitter: jitter)
+        } catch is SharedWidgetUnavailable {
+            // The batch below, looking again in an hour whether the server has it by then.
+        } catch {
+            if let saved { return sharedTimeline(saved, store: store, now: now, jitter: jitter, retrying: true) }
+            let cached = store.loadCachedMemes()
+            if !cached.isEmpty {
+                return makeCyclingTimeline(memes: cached, store: store, now: now, reloadAfter: retryInterval)
+            }
+            let empty = MemeWidgetEntry(date: now, meme: nil, image: nil, isPlaceholder: false)
+            return Timeline(entries: [empty], policy: .after(now.addingTimeInterval(retryInterval)))
         }
 
         let memes: [CachedMeme]
@@ -98,28 +122,57 @@ struct MemeTimelineProvider: TimelineProvider {
 
         guard !memes.isEmpty else {
             let offlineEntry = MemeWidgetEntry(date: now, meme: nil, image: nil, isPlaceholder: false)
-            return Timeline(entries: [offlineEntry], policy: .after(now.addingTimeInterval(entryInterval)))
+            return Timeline(entries: [offlineEntry], policy: .after(now.addingTimeInterval(retryInterval)))
         }
 
         return makeCyclingTimeline(
             memes: memes,
-            interval: interval,
             store: store,
             now: now
         )
     }
 
-    /// Pre-schedules cycling entries across the cached batch while loading each unique meme's
-    /// `UIImage` at most once so all 60 entries at 30s share the same <= 12 `UIImage` instances
-    /// (and the Reroll fast-path loads at most 4 images for 4 entries).
-    static func makeCyclingTimeline(
-        memes: [CachedMeme],
-        interval: WidgetRefreshInterval,
+    /// Today's meme now and the announced next one on the hour, so every phone switches at the same moment
+    /// without a request. `retrying`: the server could not be reached.
+    static func sharedTimeline(
+        _ state: SharedWidgetState,
         store: MemeWidgetStore,
         now: Date,
-        entryCountOverride: Int? = nil
+        jitter: TimeInterval,
+        retrying: Bool = false
     ) -> Timeline<MemeWidgetEntry> {
-        let entryInterval = interval.timeInterval
+        // Never more than an hour ahead, should the phone's clock have been set back since.
+        let switchAt = min(state.switchesAt, now.addingTimeInterval(slot))
+        let current = MemeWidgetEntry(date: now, meme: state.meme, image: store.loadImage(for: state.meme.id), isPlaceholder: false)
+        var entries = [current]
+        if let next = state.next, let image = store.loadImage(for: next.id) {
+            let following = MemeWidgetEntry(date: max(now, switchAt), meme: next, image: image, isPlaceholder: false)
+            entries = switchAt > now ? [current, following] : [following]
+        }
+        let reload = retrying ? now.addingTimeInterval(retryInterval) : nextCheck(now: now, switchAt: switchAt, jitter: jitter)
+        return Timeline(entries: entries, policy: .after(reload))
+    }
+
+    /// Just after the switch, with a jitter so not every phone asks in the same second; before that,
+    /// every `checkInterval` by day.
+    static func nextCheck(now: Date, switchAt: Date, jitter: TimeInterval, calendar: Calendar = .current) -> Date {
+        let quiet = quietHours.contains(calendar.component(.hour, from: now))
+        if quiet || switchAt.timeIntervalSince(now) < checkInterval + 5 * 60 {
+            return max(now, switchAt).addingTimeInterval(jitter)
+        }
+        return now.addingTimeInterval(checkInterval)
+    }
+
+    /// For servers without the shared widget: hourly entries across the cached batch, loading each unique
+    /// meme's `UIImage` at most once (and at most 4 on the Reroll fast-path).
+    static func makeCyclingTimeline(
+        memes: [CachedMeme],
+        store: MemeWidgetStore,
+        now: Date,
+        entryCountOverride: Int? = nil,
+        reloadAfter: TimeInterval = slot
+    ) -> Timeline<MemeWidgetEntry> {
+        let reload = now.addingTimeInterval(reloadAfter)
         if memes.count == 1 {
             let meme = memes[0]
             let entry = MemeWidgetEntry(
@@ -128,10 +181,10 @@ struct MemeTimelineProvider: TimelineProvider {
                 image: store.loadImage(for: meme.id),
                 isPlaceholder: false
             )
-            return Timeline(entries: [entry], policy: .after(now.addingTimeInterval(entryInterval)))
+            return Timeline(entries: [entry], policy: .after(reload))
         }
 
-        let totalEntries = entryCountOverride ?? interval.timelineEntryCount
+        let totalEntries = entryCountOverride ?? batchCount
         let uniqueLimit = min(memes.count, totalEntries)
         var imagesById: [String: UIImage] = [:]
         imagesById.reserveCapacity(uniqueLimit)
@@ -146,7 +199,7 @@ struct MemeTimelineProvider: TimelineProvider {
         entries.reserveCapacity(totalEntries)
         for index in 0..<totalEntries {
             let meme = memes[index % memes.count]
-            let entryDate = now.addingTimeInterval(Double(index) * entryInterval)
+            let entryDate = now.addingTimeInterval(Double(index) * slot)
             entries.append(
                 MemeWidgetEntry(
                     date: entryDate,
@@ -156,17 +209,17 @@ struct MemeTimelineProvider: TimelineProvider {
                 )
             )
         }
-        return Timeline(entries: entries, policy: .atEnd)
+        return Timeline(entries: entries, policy: .after(reload))
     }
 }
 
 struct MemeWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "tyDBMemeWidget", provider: MemeTimelineProvider()) { entry in
+        StaticConfiguration(kind: MemeWidgetReroll.kind, provider: MemeTimelineProvider()) { entry in
             MemeWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("tyDB Meme")
-        .description("A new meme from tyDB on your schedule.")
+        .description("The same meme for everyone, a new one every hour. Reroll changes it for everyone.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
         .contentMarginsDisabled()
     }

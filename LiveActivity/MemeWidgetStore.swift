@@ -2,10 +2,48 @@ import Foundation
 import ImageIO
 import UIKit
 
+/// The meme everybody's widget shows, as `/api/widget/current` last gave it (one per version, for an
+/// hour or until anyone rerolls), and the one that follows it.
+public struct SharedWidgetState: Codable, Equatable, Sendable {
+    public let meme: CachedMeme
+    public let next: CachedMeme?
+    public let version: Int
+    /// The server's clock when it answered. Only compared with other server times.
+    public let serverNow: Date
+    /// This phone's clock at that moment, and how long the meme had left by the server's: together they
+    /// give the switch in phone time, however wrong the phone's clock is.
+    public let receivedAt: Date
+    public let remaining: TimeInterval
+
+    public var switchesAt: Date { receivedAt.addingTimeInterval(remaining) }
+
+    /// What the widget is showing: on the hour it switches to `next` by itself, which is the next version.
+    public func shown(at now: Date) -> (meme: CachedMeme, version: Int) {
+        if now >= switchesAt, let next { return (next, version + 1) }
+        return (meme, version)
+    }
+
+    /// Just received (by a reroll, or by another size of the widget): no reason to ask again.
+    public func isFresh(at now: Date) -> Bool { abs(now.timeIntervalSince(receivedAt)) < 5 }
+}
+
+/// The server has no shared widget (yet): behave as before it existed.
+public struct SharedWidgetUnavailable: Error {}
+
 public final class MemeWidgetStore: @unchecked Sendable {
     public static let shared = MemeWidgetStore()
 
-    private static let apiBaseURL = TyDBSite.url("/api/widget").absoluteString
+    static var apiBaseURL: String {
+        #if DEBUG
+        // Simulator checks: a local server, set in the App Group by the app's `-tydbWidgetAPI <origin>`.
+        if let origin = UserDefaults(suiteName: WidgetSharedStore.appGroupID)?.string(forKey: debugOriginKey) {
+            return origin + "/api/widget"
+        }
+        #endif
+        return TyDBSite.url("/api/widget").absoluteString
+    }
+    static let debugOriginKey = "tydb.debug.widgetAPI"
+    private static let sharedStateKey = "tydb.widget.shared"
     private static let userAgent = "tyDB-iOS/1"
     private static let maxThumbnailPixelSize = 720
     private static let jpegQuality: CGFloat = 0.82
@@ -22,7 +60,7 @@ public final class MemeWidgetStore: @unchecked Sendable {
     public init(
         cacheDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard,
-        session: URLSession = .shared
+        session: URLSession = TyDBSite.session   // keeps the reroll a POST through the domain swap
     ) {
         if let cacheDirectory {
             self.cacheDirectory = cacheDirectory
@@ -122,7 +160,101 @@ public final class MemeWidgetStore: @unchecked Sendable {
         }
     }
 
-    // MARK: - Network + Cache
+    // MARK: - The shared meme
+
+    public var sharedState: SharedWidgetState? {
+        stateLock.withLock { readSharedState() }
+    }
+
+    private func readSharedState() -> SharedWidgetState? {
+        userDefaults.data(forKey: Self.sharedStateKey)
+            .flatMap { try? JSONDecoder().decode(SharedWidgetState.self, from: $0) }
+    }
+
+    /// What everyone sees now, with its image and the next one's on disk.
+    public func fetchShared() async throws -> SharedWidgetState {
+        try await loadShared(URLRequest(url: try Self.apiURL("/current")), waitForNext: true)
+    }
+
+    /// Asks for a new meme for everyone. `seen` is the version this phone was showing: if the server is
+    /// past it, somebody was faster and their meme comes back instead of skipping it.
+    public func rerollShared(seen: Int? = nil) async throws -> SharedWidgetState {
+        guard let seen = seen ?? sharedState?.shown(at: .now).version else { return try await fetchShared() }
+        var request = URLRequest(url: try Self.apiURL("/reroll"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["version": seen])
+        return try await loadShared(request, waitForNext: false)
+    }
+
+    private static func apiURL(_ path: String) throws -> URL {
+        guard let url = URL(string: apiBaseURL + path) else { throw URLError(.badURL) }
+        return url
+    }
+
+    private func loadShared(_ base: URLRequest, waitForNext: Bool) async throws -> SharedWidgetState {
+        var request = base
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        let receivedAt = Date.now
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 404 {
+            stateLock.withLock { userDefaults.removeObject(forKey: Self.sharedStateKey) }
+            throw SharedWidgetUnavailable()
+        }
+        guard http.statusCode == 200,
+              let body = try? JSONDecoder().decode(SharedAPIResponse.self, from: data),
+              let item = body.meme, item.mediaType == "image",
+              let serverNow = try? Self.serverTime.parse(body.serverNow),
+              let expiresAt = try? Self.serverTime.parse(body.expiresAt) else {
+            throw URLError(.badServerResponse)
+        }
+
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        let nextItem = body.next.flatMap { $0.mediaType == "image" ? $0 : nil }
+        async let nextAspect = waitForNext ? cachedAspect(for: nextItem) : nil
+        let aspect = await cachedAspect(for: item)
+        // Without its image, the meme already on screen beats a card saying "Not downloaded".
+        if aspect == nil, sharedState != nil || !loadCachedMemes().isEmpty { throw URLError(.cannotLoadFromNetwork) }
+        let upcomingAspect = await nextAspect ?? 1
+        let state = SharedWidgetState(
+            meme: CachedMeme(item, aspectRatio: aspect ?? 1),
+            next: nextItem.map { CachedMeme($0, aspectRatio: upcomingAspect) },
+            version: body.version,
+            serverNow: serverNow,
+            receivedAt: receivedAt,
+            remaining: min(max(expiresAt.timeIntervalSince(serverNow), 0), 3600)
+        )
+        if !waitForNext, let nextItem {   // a reroll shows its meme first
+            Task.detached(priority: .utility) { _ = await self.cachedAspect(for: nextItem) }
+        }
+        return adopt(state)
+    }
+
+    /// Saves the state, unless a later answer got here first.
+    private func adopt(_ state: SharedWidgetState) -> SharedWidgetState {
+        let current = stateLock.withLock { () -> SharedWidgetState in
+            if let saved = readSharedState(), saved.serverNow > state.serverNow { return saved }
+            userDefaults.set(try? JSONEncoder().encode(state), forKey: Self.sharedStateKey)
+            return state
+        }
+        // Only old files: another widget size may be loading a newer meme's image right now.
+        cleanupStaleImages(keeping: [current.meme.id, current.next?.id ?? ""], olderThan: 3600)
+        return current
+    }
+
+    private static let serverTime = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
+    /// The aspect of the item's cached image, downloading it if needed; nil when there is none.
+    private func cachedAspect(for item: WidgetAPIItem?) async -> Double? {
+        guard let item else { return nil }
+        if let size = loadImage(for: item.id)?.size, size.height > 0 { return Double(size.width / size.height) }
+        return await downloadAndCacheThumbnail(for: item)
+    }
+
+    // MARK: - Network + Cache (the batch from servers without the shared widget)
 
     public func fetchBatch(count: Int = 12) async throws -> [CachedMeme] {
         guard let url = URL(string: "\(Self.apiBaseURL)?count=\(count)") else {
@@ -137,7 +269,7 @@ public final class MemeWidgetStore: @unchecked Sendable {
         }
 
         let decoded = try JSONDecoder().decode(WidgetAPIResponse.self, from: data)
-        let rawItems = decoded.items
+        let rawItems = decoded.items.filter { $0.mediaType == "image" }
         guard !rawItems.isEmpty else { return [] }
 
         try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
@@ -145,16 +277,8 @@ public final class MemeWidgetStore: @unchecked Sendable {
         let cachedMemes = await withTaskGroup(of: (Int, CachedMeme).self) { group in
             for (index, item) in rawItems.enumerated() {
                 group.addTask {
-                    let aspect = await self.downloadAndCacheThumbnail(for: item)
-                    let meme = CachedMeme(
-                        id: item.id,
-                        title: item.title,
-                        mediaType: item.mediaType == "video" ? .video : .image,
-                        thumbnailUrl: item.thumbnailUrl,
-                        url: item.url,
-                        aspectRatio: aspect
-                    )
-                    return (index, meme)
+                    let aspect = await self.downloadAndCacheThumbnail(for: item) ?? 1
+                    return (index, CachedMeme(item, aspectRatio: aspect))
                 }
             }
 
@@ -171,21 +295,22 @@ public final class MemeWidgetStore: @unchecked Sendable {
         return cachedMemes
     }
 
-    func cleanupStaleImages(keeping validIDs: Set<String>) {
+    func cleanupStaleImages(keeping validIDs: Set<String>, olderThan age: TimeInterval = 0) {
         let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) else {
+        guard let files = try? fm.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: [.contentModificationDateKey]) else {
             return
         }
         let validFilenames = Set(validIDs.map { "\($0.replacingOccurrences(of: "/", with: "_")).jpg" })
         for file in files where file.pathExtension.lowercased() == "jpg" {
-            if !validFilenames.contains(file.lastPathComponent) {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if !validFilenames.contains(file.lastPathComponent), Date.now.timeIntervalSince(modified ?? .distantPast) >= age {
                 try? fm.removeItem(at: file)
             }
         }
     }
 
-    private func downloadAndCacheThumbnail(for item: WidgetAPIItem) async -> Double {
-        guard let url = URL(string: item.thumbnailUrl) else { return 1.0 }
+    private func downloadAndCacheThumbnail(for item: WidgetAPIItem) async -> Double? {
+        guard let url = URL(string: item.thumbnailUrl) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
@@ -193,14 +318,13 @@ public final class MemeWidgetStore: @unchecked Sendable {
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let cgImage = Self.downsample(data: data, maxPixelSize: Self.maxThumbnailPixelSize) else {
-            return 1.0
+            return nil
         }
 
         let aspect = cgImage.height > 0 ? Double(cgImage.width) / Double(cgImage.height) : 1.0
         let uiImage = UIImage(cgImage: cgImage)
-        if let jpegData = uiImage.jpegData(compressionQuality: Self.jpegQuality) {
-            try? jpegData.write(to: imageURL(for: item.id), options: .atomic)
-        }
+        guard let jpegData = uiImage.jpegData(compressionQuality: Self.jpegQuality),
+              (try? jpegData.write(to: imageURL(for: item.id), options: .atomic)) != nil else { return nil }
         return aspect
     }
 
@@ -218,6 +342,21 @@ public final class MemeWidgetStore: @unchecked Sendable {
             kCGImageSourceShouldCacheImmediately: true
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
+    }
+}
+
+private struct SharedAPIResponse: Decodable {
+    let meme: WidgetAPIItem?
+    let next: WidgetAPIItem?
+    let version: Int
+    let expiresAt: String
+    let serverNow: String
+}
+
+private extension CachedMeme {
+    init(_ item: WidgetAPIItem, aspectRatio: Double) {
+        self.init(id: item.id, title: item.title, mediaType: .image, thumbnailUrl: item.thumbnailUrl,
+                  url: item.url, aspectRatio: aspectRatio)
     }
 }
 

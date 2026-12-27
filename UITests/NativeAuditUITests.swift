@@ -250,10 +250,7 @@ final class NativeAuditUITests: NativeUITestCase {
         app.typeText(XCUIKeyboardKey.delete.rawValue + "\n")
         reach("saveDestinationButton"); XCTAssertTrue(find("saveDestinationButton").isHittable)
         reach("sharerNameMenuField"); tap("sharerNameMenuField"); app.typeText("A"); app.typeText(XCUIKeyboardKey.delete.rawValue + "\n")
-        reach("widgetRefreshRatePicker"); tap("widgetRefreshRatePicker", 0.9)
-        shot("menu-picker")
-        let option = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'min' OR label CONTAINS[c] 'hour'")).allElementsBoundByIndex.last { $0.isHittable }
-        XCTAssertNotNil(option); option?.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["widgetRefreshRatePicker"].exists)   // everyone is on the hour now
         reach("memeLiveActivityToggle"); XCTAssertTrue(find("memeLiveActivityToggle").exists)
         reach("sendFeedbackButton"); shot("menu-bottom"); tap("sendFeedbackButton")
         _ = find("feedbackCommentField", timeout: 10)

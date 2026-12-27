@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import WidgetKit
 import os
 
 /// The production site. A thin wrapper: the app is the site, nothing is bundled.
@@ -37,6 +38,11 @@ struct tyDBApp: App {
 
     init() {
         #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "-tydbWidgetAPI"), i + 1 < CommandLine.arguments.count {
+            // A local server for the widget and Live Activity; "live" goes back to the site.
+            let origin = CommandLine.arguments[i + 1]
+            UserDefaults(suiteName: WidgetSharedStore.appGroupID)?.set(origin == "live" ? nil : origin, forKey: MemeWidgetStore.debugOriginKey)
+        }
         if CommandLine.arguments.contains("-tydbShakeOnLaunch") {   // UI tests / screenshots: shake without a human
             Task { @MainActor in try? await Task.sleep(for: .seconds(8)); NotificationCenter.default.post(name: .tydbShake, object: nil) }
         }
@@ -89,6 +95,7 @@ struct tyDBApp: App {
                     UIApplication.shared.isIdleTimerDisabled = (phase == .active)
                     guard phase == .active else { return }
                     SaveManager.shared.becameActive()
+                    WidgetCenter.shared.reloadTimelines(ofKind: MemeWidgetReroll.kind)   // free while the app is in front
                     Task {
                         await MemeLiveActivityManager.shared.ensureRunningIfEnabled()
                     }

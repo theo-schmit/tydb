@@ -44,60 +44,6 @@ public struct CachedMeme: Codable, Hashable, Sendable {
     )
 }
 
-/// Allowed widget refresh intervals (stored in seconds).
-public enum WidgetRefreshInterval: Int, CaseIterable, Identifiable, Sendable {
-    case thirtySeconds = 30
-    case oneMinute = 60
-    case fiveMinutes = 300
-    case fifteenMinutes = 900
-    case thirtyMinutes = 1800
-    case oneHour = 3600
-    case threeHours = 10800
-
-    public var id: Int { rawValue }
-
-    public var label: String {
-        switch self {
-        case .thirtySeconds: return "30 sec"
-        case .oneMinute: return "1 min"
-        case .fiveMinutes: return "5 min"
-        case .fifteenMinutes: return "15 min"
-        case .thirtyMinutes: return "30 min"
-        case .oneHour: return "1 hour"
-        case .threeHours: return "3 hours"
-        }
-    }
-
-    public var timeInterval: TimeInterval {
-        TimeInterval(rawValue)
-    }
-
-    /// Number of pre-scheduled timeline entries per batch so fast intervals cycle through
-    /// the cached batch without asking iOS to reload the network every 30 seconds.
-    /// - 30s: 60 entries = 30 min
-    /// - 1m:  60 entries = 1 hour
-    /// - 5m:  24 entries = 2 hours
-    /// - 15m / 30m / 1h / 3h: 12 entries = 3h / 6h / 12h / 36h
-    public var timelineEntryCount: Int {
-        switch self {
-        case .thirtySeconds: return 60
-        case .oneMinute: return 60
-        case .fiveMinutes: return 24
-        case .fifteenMinutes, .thirtyMinutes, .oneHour, .threeHours: return 12
-        }
-    }
-
-    public static func from(seconds: Int) -> WidgetRefreshInterval {
-        WidgetRefreshInterval(rawValue: seconds) ?? .fifteenMinutes
-    }
-
-    public static func from(minutes: Int) -> WidgetRefreshInterval {
-        WidgetRefreshInterval(rawValue: minutes * 60) ?? .fifteenMinutes
-    }
-}
-
-public typealias WidgetRefreshRate = WidgetRefreshInterval
-
 /// Presentation surface for a Live Activity image, with conservative point and pixel bounds
 /// that stay strictly inside iOS's ActivityKit / Chrono rendering limits on every iPhone.
 public enum LiveActivitySurface: String, CaseIterable, Sendable {
@@ -157,8 +103,6 @@ public final class WidgetSharedStore: @unchecked Sendable {
     public static let liveActivityImageQuality: CGFloat = 0.80
 
     private enum Account {
-        static let widgetRefreshSeconds = "widget-refresh-seconds"
-        static let widgetRefreshMinutes = "widget-refresh-minutes" // legacy v1 key, migrated cleanly on read
         static let memeLiveActivityEnabled = "meme-live-activity-enabled"
         static let liveActivityMeme = "live-activity-meme"
         static let liveActivityImage = "live-activity-image"
@@ -180,44 +124,6 @@ public final class WidgetSharedStore: @unchecked Sendable {
     }
 
     // MARK: - Settings
-
-    public var widgetRefreshSeconds: Int {
-        get {
-            lock.withLock {
-                if let data = keychainRead(account: Account.widgetRefreshSeconds).data,
-                   let str = String(data: data, encoding: .utf8),
-                   let value = Int(str),
-                   WidgetRefreshInterval(rawValue: value) != nil {
-                    return value
-                }
-                // Migrate legacy minute-based setting from v1 so existing users keep their choice.
-                if let legacyData = keychainRead(account: Account.widgetRefreshMinutes).data,
-                   let legacyStr = String(data: legacyData, encoding: .utf8),
-                   let legacyMinutes = Int(legacyStr) {
-                    let migrated = WidgetRefreshInterval.from(minutes: legacyMinutes).rawValue
-                    _ = keychainWrite(Data("\(migrated)".utf8), account: Account.widgetRefreshSeconds)
-                    return migrated
-                }
-                return WidgetRefreshInterval.fifteenMinutes.rawValue
-            }
-        }
-        set {
-            let valid = WidgetRefreshInterval.from(seconds: newValue).rawValue
-            lock.withLock {
-                _ = keychainWrite(Data("\(valid)".utf8), account: Account.widgetRefreshSeconds)
-            }
-        }
-    }
-
-    public var widgetRefreshInterval: WidgetRefreshInterval {
-        get { WidgetRefreshInterval.from(seconds: widgetRefreshSeconds) }
-        set { widgetRefreshSeconds = newValue.rawValue }
-    }
-
-    public var widgetRefreshRate: WidgetRefreshRate {
-        get { widgetRefreshInterval }
-        set { widgetRefreshInterval = newValue }
-    }
 
     public var memeLiveActivityEnabled: Bool {
         get {

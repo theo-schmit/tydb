@@ -2,10 +2,9 @@ import ActivityKit
 import SwiftUI
 import UIKit
 import WebKit
-import WidgetKit
 
 /// Native bottom sheet opened from the bottom-right menu button.
-/// Combines Share Queue, Widget refresh rate, Lock Screen meme Live Activity toggle, and Send Feedback.
+/// Combines Share Queue, Lock Screen meme Live Activity toggle, and Send Feedback.
 struct MenuSheet: View {
     let webView: WKWebView?
 
@@ -18,7 +17,6 @@ struct MenuSheet: View {
 
     @State private var resolverURL: String = ShareQueue.shared.config.resolverEndpointURL
     @State private var sharerName: String = SharerName.current ?? ""
-    @State private var refreshRate: WidgetRefreshInterval = WidgetSharedStore.shared.widgetRefreshInterval
     @State private var liveActivityEnabled: Bool = false
     @State private var activitiesAuthorized: Bool = true
     @State private var liveActivityBusy: Bool = false
@@ -33,7 +31,6 @@ struct MenuSheet: View {
                 shareQueueSection
                 linkResolverSection
                 sharerNameSection
-                widgetSection
                 lockScreenSection
                 moreSection
             }
@@ -217,28 +214,7 @@ struct MenuSheet: View {
         }
     }
 
-    // MARK: - Section 2: Widget
-
-    private var widgetSection: some View {
-        Section {
-            Picker("Refresh Rate", selection: $refreshRate) {
-                ForEach(WidgetRefreshInterval.allCases) { rate in
-                    Text(rate.label).tag(rate)
-                }
-            }
-            .accessibilityIdentifier("widgetRefreshRatePicker")
-            .onChange(of: refreshRate) { _, newRate in
-                WidgetSharedStore.shared.widgetRefreshInterval = newRate
-                WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
-            }
-        } header: {
-            Text("Widget")
-        } footer: {
-            Text("iOS manages exact WidgetKit timing. Fast intervals (30 sec / 1 min) cycle through a cached batch of memes between refreshes and may be throttled by iOS under Low Power Mode or heavy budget use.")
-        }
-    }
-
-    // MARK: - Section 3: Lock Screen Live Activity
+    // MARK: - Section 2: Lock Screen Live Activity
 
     private var lockScreenSection: some View {
         Section {
@@ -282,12 +258,12 @@ struct MenuSheet: View {
             Text("Lock Screen")
         } footer: {
             if activitiesAuthorized {
-                Text("Shows a meme on your Lock Screen and Dynamic Island. Tap Reroll anytime to swap—iOS requires a push server for automatic background updates.")
+                Text("Shows the same meme as the widget on your Lock Screen and Dynamic Island. Everyone gets the same meme, a new one every hour, and Reroll changes it for everyone. The Lock Screen catches up when you open tyDB or tap Reroll.")
             }
         }
     }
 
-    // MARK: - Section 4: More
+    // MARK: - Section 3: More
 
     private var moreSection: some View {
         Section {
@@ -335,7 +311,7 @@ struct MenuSheet: View {
             Task { @MainActor in
                 defer { liveActivityBusy = false }
                 do {
-                    let started = try await MemeLiveActivityManager.shared.startRandomMeme()
+                    let started = try await MemeLiveActivityManager.shared.start()
                     if !started {
                         activitiesAuthorized = false
                         liveActivityEnabled = false

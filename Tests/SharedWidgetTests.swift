@@ -1,0 +1,241 @@
+import Security
+import UIKit
+import WidgetKit
+import XCTest
+
+/// The hourly meme everyone shares: what the widget schedules, sends and falls back to. No real server is reached.
+final class SharedWidgetTests: XCTestCase {
+    private var dir: URL!
+    private var suite: String!
+    private var store: MemeWidgetStore!
+    private var shared: WidgetSharedStore!
+    private let server = MockServer()
+
+    /// The server's side: one meme per version ("m1", "m2", ...), an hour each, by its own clock.
+    private final class MockServer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _version = 1, _skew: TimeInterval = 0, _left: TimeInterval = 3600
+        private var _mode = "shared", _type = "image", _nextType = "image"
+        var version: Int { get { lock.withLock { _version } } set { lock.withLock { _version = newValue } } }
+        var skew: TimeInterval { get { lock.withLock { _skew } } set { lock.withLock { _skew = newValue } } }
+        var left: TimeInterval { get { lock.withLock { _left } } set { lock.withLock { _left = newValue } } }
+        var mode: String { get { lock.withLock { _mode } } set { lock.withLock { _mode = newValue } } }   // shared | old | offline | broken
+        var type: String { get { lock.withLock { _type } } set { lock.withLock { _type = newValue } } }
+        var nextType: String { get { lock.withLock { _nextType } } set { lock.withLock { _nextType = newValue } } }
+
+        static let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).image {
+            UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }.jpegData(compressionQuality: 0.8)!
+
+        func answer(_ request: URLRequest, _ body: Data?) throws -> (HTTPURLResponse, Data) {
+            let path = request.url!.path
+            func reply(_ code: Int, _ data: Data) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, data)
+            }
+            if mode == "offline" { throw URLError(.notConnectedToInternet) }
+            if path.hasSuffix(".jpg") { return reply(200, Self.jpeg) }
+            if mode == "broken" { return reply(500, Data("{}".utf8)) }
+            func item(_ id: String, _ type: String) -> [String: String] {
+                ["id": id, "title": "Meme \(id)", "mediaType": type, "thumbnailUrl": "https://media.test/\(id).jpg", "url": "https://memes.test/v/\(id)"]
+            }
+            if path == "/api/widget" {
+                return reply(200, try JSONSerialization.data(withJSONObject: ["items": [item("video", "video")] + (1...12).map { item("b\($0)", "image") }]))
+            }
+            if mode == "old" { return reply(404, Data("<html>".utf8)) }
+            if path == "/api/widget/reroll", let body, let sent = try JSONSerialization.jsonObject(with: body) as? [String: Int], sent["version"] == version {
+                version += 1; left = 3600
+            }
+            let now = Date.now.addingTimeInterval(skew), style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            return reply(200, try JSONSerialization.data(withJSONObject: [
+                "meme": item("m\(version)", type), "next": item("m\(version + 1)", nextType), "version": version,
+                "expiresAt": now.addingTimeInterval(left).formatted(style), "serverNow": now.formatted(style),
+            ] as [String: Any]))
+        }
+    }
+
+    override func setUp() {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("shared-widget-\(UUID().uuidString)")
+        suite = "shared-widget-\(UUID().uuidString)"
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        store = MemeWidgetStore(cacheDirectory: dir, userDefaults: UserDefaults(suiteName: suite)!, session: URLSession(configuration: config))
+        shared = WidgetSharedStore(service: suite)
+        let server = server
+        MockURLProtocol.store.reset { try server.answer($0, $1) }
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: dir)
+        UserDefaults().removePersistentDomain(forName: suite)
+    }
+
+    private func timeline(at now: Date = .now, jitter: TimeInterval = 30) async -> Timeline<MemeWidgetEntry> {
+        await MemeTimelineProvider.buildTimeline(store: store, sharedStore: shared, now: now, jitter: jitter)
+    }
+    private func ids(_ t: Timeline<MemeWidgetEntry>) -> [String?] { t.entries.map { $0.meme?.id } }
+    private func reload(_ t: Timeline<MemeWidgetEntry>, after now: Date) -> TimeInterval {
+        // TimelineReloadPolicy keeps its date to itself; Mirror finds it.
+        func date(in value: Any) -> Date? { (value as? Date) ?? Mirror(reflecting: value).children.lazy.compactMap { date(in: $0.value) }.first }
+        return date(in: t.policy)?.timeIntervalSince(now) ?? -1
+    }
+    private var calls: [String] {
+        MockURLProtocol.store.requests.map { "\($0.request.httpMethod!) \($0.request.url!.path)" }.filter { $0.contains("/api/") }
+    }
+    private func at(hour: Int) -> Date { Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: .now)! }
+
+    // MARK: Schedule
+
+    func testShowsTheSharedMemeAndSwitchesOnTheHourByItself() async {
+        let now = Date.now
+        let t = await timeline(at: now)
+        XCTAssertEqual(ids(t), ["m1", "m2"])
+        XCTAssertTrue(t.entries.allSatisfy { $0.image != nil && $0.meme?.mediaType == .image })
+        XCTAssertEqual(t.entries[1].date.timeIntervalSince(now), 3600, accuracy: 3)
+        XCTAssertEqual(calls, ["GET /api/widget/current"])
+    }
+
+    func testChecksWithinTheHourAndJustAfterTheSwitch() {
+        let noon = at(hour: 12), night = at(hour: 3)
+        func wait(_ now: Date, left: TimeInterval) -> TimeInterval {
+            MemeTimelineProvider.nextCheck(now: now, switchAt: now.addingTimeInterval(left), jitter: 40).timeIntervalSince(now)
+        }
+        XCTAssertEqual(wait(noon, left: 3600), 1200)
+        XCTAssertEqual(wait(noon, left: 2400), 1200)
+        XCTAssertEqual(wait(noon, left: 1200), 1240)      // one reload for the rest of the hour, after the switch
+        XCTAssertEqual(wait(noon, left: 10), 50)
+        XCTAssertEqual(wait(noon, left: -100), 40)
+        XCTAssertEqual(wait(night, left: 3600), 3640)     // at night only the switches
+    }
+
+    func testADayStaysInsideTheReloadBudget() {
+        let start = at(hour: 0), end = start.addingTimeInterval(86_400)
+        var now = start, switchAt = start.addingTimeInterval(1800), reloads = 0
+        while now < end {
+            reloads += 1
+            while switchAt <= now { switchAt += 3600 }
+            now = MemeTimelineProvider.nextCheck(now: now, switchAt: switchAt, jitter: 5)
+        }
+        print("reloads in a day: \(reloads)")
+        XCTAssertLessThanOrEqual(reloads, 60)
+        XCTAssertGreaterThanOrEqual(reloads, 40)
+    }
+
+    func testAWrongPhoneClockDoesNotMoveTheSwitch() async {
+        for skew: TimeInterval in [-3 * 86_400, 0, 5 * 3600] {
+            server.skew = skew; server.left = 1500
+            UserDefaults().removePersistentDomain(forName: suite)
+            let now = Date.now
+            let t = await timeline(at: now)
+            XCTAssertEqual(t.entries[1].date.timeIntervalSince(now), 1500, accuracy: 3, "server off by \(skew)")
+        }
+        // The clock is set back a day after the answer: still no more than an hour of waiting.
+        let state = store.sharedState!, yesterday = Date.now.addingTimeInterval(-86_400)
+        let t = MemeTimelineProvider.sharedTimeline(state, store: store, now: yesterday, jitter: 0)
+        XCTAssertEqual(t.entries[1].date.timeIntervalSince(yesterday), 3600, accuracy: 1)
+    }
+
+    // MARK: Reroll
+
+    func testRerollShowsTheNewMemeWithoutAnotherRequest() async {
+        _ = await timeline()
+        await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+        let t = await timeline()
+        XCTAssertEqual(t.entries.first?.meme?.id, "m2")
+        XCTAssertNotNil(t.entries.first?.image)
+        XCTAssertEqual(calls, ["GET /api/widget/current", "POST /api/widget/reroll"])
+    }
+
+    func testRerollAfterSomebodyElsesTakesTheirsInsteadOfSkippingIt() async {
+        _ = await timeline()
+        server.version = 5
+        await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+        XCTAssertEqual(store.sharedState?.version, 5)
+        XCTAssertEqual(server.version, 5)
+    }
+
+    func testRerollAfterTheSwitchSendsTheVersionOnScreen() async throws {
+        server.left = 0
+        _ = await timeline()                       // m1 is over: the widget has moved on to m2
+        XCTAssertEqual(store.sharedState?.shown(at: .now).meme.id, "m2")
+        server.version = 2                         // as the server does at the switch
+        await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+        XCTAssertEqual(store.sharedState?.meme.id, "m3")
+    }
+
+    func testRerollWithoutConnectionChangesNothing() async {
+        _ = await timeline()
+        server.mode = "offline"
+        await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+        XCTAssertEqual(store.sharedState?.meme.id, "m1")
+        XCTAssertEqual(server.version, 1)
+    }
+
+    // MARK: Trouble
+
+    func testWithoutConnectionTheLastMemeStaysAndTheHourStillSwitches() async {
+        _ = await timeline()
+        for mode in ["offline", "broken"] {
+            server.mode = mode
+            let soon = Date.now.addingTimeInterval(600)
+            let t = await timeline(at: soon)
+            XCTAssertEqual(ids(t), ["m1", "m2"])
+            XCTAssertEqual(reload(t, after: soon), 900, accuracy: 1)
+            let later = Date.now.addingTimeInterval(9 * 3600)
+            let l = await timeline(at: later)
+            XCTAssertEqual(ids(l), ["m2"])
+            XCTAssertNotNil(l.entries[0].image)
+            XCTAssertEqual(reload(l, after: later), 900, accuracy: 1)
+        }
+    }
+
+    func testVideosAreRefused() async {
+        _ = await timeline()
+        server.version = 2; server.type = "video"
+        let t = await timeline(at: .now.addingTimeInterval(60))
+        XCTAssertEqual(t.entries.first?.meme?.id, "m1")
+        server.type = "image"; server.nextType = "video"
+        let u = await timeline(at: .now.addingTimeInterval(60))
+        XCTAssertEqual(ids(u), ["m2"])
+    }
+
+    func testAnOlderAnswerDoesNotReplaceANewerOne() async throws {
+        server.version = 7
+        _ = try await store.fetchShared()
+        server.version = 6; server.skew = -30
+        let kept = try await store.fetchShared()
+        XCTAssertEqual(kept.version, 7)
+        XCTAssertEqual(store.sharedState?.version, 7)
+    }
+
+    // MARK: A server without the shared widget
+
+    func testOldServerFallsBackToTheBatchByTheHourAndSwitchesOverLater() async {
+        server.mode = "old"
+        // What an older build stored for its refresh rate (30 seconds) no longer counts.
+        SecItemAdd([kSecClass: kSecClassGenericPassword, kSecAttrService: suite!, kSecAttrAccount: "widget-refresh-seconds",
+                    kSecValueData: Data("30".utf8)] as CFDictionary, nil)
+        defer { SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: suite!] as CFDictionary) }
+
+        let now = Date.now
+        let t = await timeline(at: now)
+        XCTAssertEqual(ids(t), (1...12).map { "b\($0)" })
+        XCTAssertEqual(t.entries[1].date.timeIntervalSince(now), 3600, accuracy: 1)
+        XCTAssertEqual(reload(t, after: now), 3600, accuracy: 1)
+
+        await MemeWidgetReroll.reroll(widgetStore: store, sharedStore: shared)
+        let r = await timeline()
+        XCTAssertEqual(r.entries.first?.meme?.id, "b2")
+
+        server.mode = "shared"
+        let s = await timeline()
+        XCTAssertEqual(ids(s), ["m1", "m2"])
+    }
+
+    func testFirstRunWithoutConnectionTriesAgainSoon() async {
+        server.mode = "offline"
+        let now = Date.now
+        let t = await timeline(at: now)
+        XCTAssertEqual(ids(t), [nil])
+        XCTAssertEqual(reload(t, after: now), 900, accuracy: 1)
+    }
+}

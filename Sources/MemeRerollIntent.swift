@@ -34,16 +34,27 @@ public struct RerollMemeActivityIntent: LiveActivityIntent {
     }
 }
 
-/// Coordinates instant widget rerolls with ZERO network or image decoding on the tap path.
-/// Advances a monotonic in-process cursor over already-downloaded cached JPEGs and returns
-/// immediately; any cache refill (`<= 2` unused remaining) runs detached in the background.
+/// A widget reroll is for everyone: one small request, answered with the meme whose image this phone
+/// normally has already. Without a connection nothing changes, so nobody ends up on a meme of their own.
+/// On a server without the shared widget it steps through the cached batch instead, on this phone only.
 public enum MemeWidgetReroll {
+    public static let kind = "tyDBMemeWidget"
+
     public static func reroll(
         widgetStore: MemeWidgetStore = .shared,
         sharedStore: WidgetSharedStore = .shared
     ) async {
+        do {
+            _ = try await widgetStore.rerollShared()
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+            return
+        } catch is SharedWidgetUnavailable {
+        } catch {
+            return
+        }
+
         if let advanced = widgetStore.advanceRerollFromCache() {
-            WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
 
             // Refill cache asynchronously without blocking the tap path or timeline swap.
             if advanced.remainingUnused <= 2 {
@@ -68,7 +79,7 @@ public enum MemeWidgetReroll {
                 widgetStore.saveCachedMemes(reordered)
                 sharedStore.sharedMemeBatch = reordered
                 _ = widgetStore.advanceRerollFromCache()
-                WidgetCenter.shared.reloadTimelines(ofKind: "tyDBMemeWidget")
+                WidgetCenter.shared.reloadTimelines(ofKind: kind)
             }
         }
     }

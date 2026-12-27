@@ -1,6 +1,7 @@
 import ActivityKit
 import Foundation
 import UIKit
+import WidgetKit
 
 /// Shared by `tyDB` (starts/updates/ends) and `tyDBLive` (renders + rerolls).
 /// Keep `ContentState` tiny (< 300 bytes, well under ActivityKit's 4 KB cap).
@@ -70,7 +71,6 @@ public struct MemeActivityAttributes: ActivityAttributes {
 public final class MemeLiveActivityManager: @unchecked Sendable {
     public static let shared = MemeLiveActivityManager()
 
-    private static let apiBaseURL = TyDBSite.url("/api/widget").absoluteString
     private static let userAgent = "tyDB-iOS/1"
     private static let batchCount = 12
     /// Lock Screen Live Activities are wide (~2.2:1 at 160pt height). Prefer wide or square memes
@@ -79,16 +79,19 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     public static let preferredLockScreenMinAspect: Double = 0.85
 
     private let store: WidgetSharedStore
+    private let widgetStore: MemeWidgetStore
     private let session: URLSession
     private let prefetchCacheDir: URL
     private let legacyPrefetchCacheDir: URL
 
     public init(
         store: WidgetSharedStore = .shared,
+        widgetStore: MemeWidgetStore = .shared,
         session: URLSession = .shared,
         prefetchCacheDir: URL? = nil
     ) {
         self.store = store
+        self.widgetStore = widgetStore
         self.session = session
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -130,16 +133,23 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         !Activity<MemeActivityAttributes>.activities.isEmpty
     }
 
-    /// Starts the Lock Screen meme Live Activity with a fresh random meme.
+    /// Starts the Lock Screen meme Live Activity with the meme everyone sees now.
     /// Returns `false` if Live Activities are disabled in iOS Settings.
     @discardableResult
-    public func startRandomMeme() async throws -> Bool {
+    public func start() async throws -> Bool {
         guard areActivitiesEnabled else {
             return false
         }
         _ = migrateIfNeeded()
 
-        let picked = try await pickAndDownloadMeme(excluding: nil)
+        let picked: PickedMeme
+        var isShared = true
+        do {
+            picked = try prepare(await widgetStore.fetchShared().meme)
+        } catch is SharedWidgetUnavailable {
+            picked = try await pickAndDownloadMeme(excluding: nil)
+            isShared = false
+        }
         let meme = picked.meme
         let version = picked.imageVersion
         store.liveActivityMeme = meme
@@ -161,8 +171,10 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
             content: ActivityContent(state: state, staleDate: nil),
             pushType: nil
         )
-        Task.detached(priority: .utility) {
-            await self.prefetchNextCandidates(excluding: meme.id)
+        if !isShared {
+            Task.detached(priority: .utility) {
+                await self.prefetchNextCandidates(excluding: meme.id)
+            }
         }
         return true
     }
@@ -181,15 +193,59 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     public func ensureRunningIfEnabled() async {
         let migrated = migrateIfNeeded()
         guard store.memeLiveActivityEnabled, areActivitiesEnabled else { return }
-        guard Activity<MemeActivityAttributes>.activities.isEmpty || migrated else { return }
-        _ = try? await startRandomMeme()
+        guard Activity<MemeActivityAttributes>.activities.isEmpty || migrated else {
+            // Still running: catch up with the meme everyone sees now.
+            if let state = try? await widgetStore.fetchShared() { await show(state.meme) }
+            return
+        }
+        _ = try? await start()
     }
 
-    /// Swaps all active Meme Live Activities to a different meme (never repeating the current one).
-    /// Uses the versioned prefetch cache first and refills from `/api/widget?count=12` when `<= 2`
+    /// The Live Activity's version of a shared meme, cut from the image the widget store has on disk.
+    private func prepare(_ meme: CachedMeme) throws -> PickedMeme {
+        guard let data = try? Data(contentsOf: widgetStore.imageURL(for: meme.id)),
+              let lock = WidgetSharedStore.downsampleForLiveActivity(data: data, surface: .lockScreen),
+              let island = WidgetSharedStore.downsampleForLiveActivity(data: data, surface: .expandedIsland) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        let version = store.saveLiveActivityImages(lockScreenJPEG: lock.jpeg, islandJPEG: island.jpeg, memeID: meme.id)
+        return PickedMeme(meme: meme, imageVersion: version, lockJPEG: lock.jpeg)
+    }
+
+    /// Puts a shared meme on every running Meme Live Activity that shows another one.
+    private func show(_ meme: CachedMeme) async {
+        let stale = Activity<MemeActivityAttributes>.activities.filter { $0.content.state.memeId != meme.id }
+        guard !stale.isEmpty, let picked = try? prepare(meme) else { return }
+        store.liveActivityMeme = meme
+        let state = MemeActivityAttributes.ContentState(
+            memeId: meme.id,
+            title: meme.title,
+            mediaType: meme.mediaType.rawValue,
+            url: meme.url,
+            imageVersion: picked.imageVersion
+        ).withInlineThumb(from: picked.lockJPEG)
+        for activity in stale {
+            await activity.update(ActivityContent(state: state, staleDate: nil))
+        }
+    }
+
+    /// Asks for a new meme for everyone and shows it here and on the widgets; offline nothing changes.
+    /// On a server without the shared widget, swaps to another meme on this phone only:
+    /// uses the versioned prefetch cache first and refills from `/api/widget?count=12` when `<= 2`
     /// unused remain. Keeps the current meme unchanged if offline and no replacement can be loaded.
     public func reroll() async {
         _ = migrateIfNeeded()
+        do {
+            // The activity does not switch on the hour by itself, so what it shows is the stored version.
+            let state = try await widgetStore.rerollShared(seen: widgetStore.sharedState?.version)
+            await show(state.meme)
+            WidgetCenter.shared.reloadTimelines(ofKind: MemeWidgetReroll.kind)
+            return
+        } catch is SharedWidgetUnavailable {
+        } catch {
+            return
+        }
+
         let activities = Activity<MemeActivityAttributes>.activities
         let currentId = activities.first?.content.state.memeId ?? store.liveActivityMeme?.id
 
@@ -402,7 +458,7 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
     }
 
     public func fetchFreshBatch(count: Int = 12) async throws -> [CachedMeme] {
-        guard let url = URL(string: "\(Self.apiBaseURL)?count=\(count)") else {
+        guard let url = URL(string: "\(MemeWidgetStore.apiBaseURL)?count=\(count)") else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url, timeoutInterval: 15)
@@ -425,11 +481,11 @@ public final class MemeLiveActivityManager: @unchecked Sendable {
         }
 
         let decoded = try JSONDecoder().decode(APIResponse.self, from: data)
-        let memes = decoded.items.map { item in
+        let memes = decoded.items.filter { $0.mediaType == "image" }.map { item in
             CachedMeme(
                 id: item.id,
                 title: item.title,
-                mediaType: item.mediaType == "video" ? .video : .image,
+                mediaType: .image,
                 thumbnailUrl: item.thumbnailUrl,
                 url: item.url,
                 aspectRatio: 0 // unknown until thumbnail is downloaded
