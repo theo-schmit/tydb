@@ -18,6 +18,7 @@ import UIKit
 final class PageView: UIView, UIGestureRecognizerDelegate {
     let item: FeedItem
     let media: MediaView
+    let subtitles = SubtitleOverlayView()
     let controls: PlayerControls
     let overlay: UIHostingController<AnyView>
     private let playback: ItemPlayback
@@ -48,8 +49,14 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         self.overlay.safeAreaRegions = .container    // the caption does not make room for the search's keyboard
         if item.isStart { media.isHidden = true; controls.isHidden = true }     // the overlay is the whole page
         else { overlayContainer.passthrough = self.overlay.view }
-        for v in [media, overlayContainer, controls] as [UIView] { addSubview(v) }
+        for v in [media, subtitles, overlayContainer, controls] as [UIView] { addSubview(v) }
         media.onSizeKnown = { [weak self] in self?.place() }
+        controls.onVisibilityChange = { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.placeSubtitles()
+            }
+        }
         self.overlay.view.frame = overlayContainer.bounds
         self.overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         overlayContainer.addSubview(self.overlay.view)
@@ -247,8 +254,26 @@ final class PageView: UIView, UIGestureRecognizerDelegate {
         media.layer.cornerRadius = immersive ? 0 : placement.cornerRadius
         controls.frame = !immersive && placement.controlsInMedia ? rect : bounds
         controls.layoutIfNeeded()
+        placeSubtitles()
         // Chrome keeps the normal-mode rect: it is only visible in normal mode.
         if !immersive, playback.mediaRect != rect { playback.mediaRect = rect }
+    }
+
+    /// Position Smart Captions at the bottom of the video, above controls when visible and above the immersive footer.
+    private func placeSubtitles() {
+        guard item.isVideo else { subtitles.isHidden = true; return }
+        let target = mediaFrame.isEmpty ? bounds : mediaFrame
+        let bottomInset: CGFloat
+        if immersive {
+            // Leave room for the immersive footer + player controls strip when visible.
+            bottomInset = safeAreaInsets.bottom + PlayerControls.height + 44
+        } else if controls.isShown {
+            bottomInset = PlayerControls.height + 6
+        } else {
+            bottomInset = 12
+        }
+        let usableHeight = max(0, target.height - bottomInset)
+        subtitles.frame = CGRect(x: target.minX, y: target.minY, width: target.width, height: usableHeight)
     }
 
     func setImmersive(_ on: Bool, animated: Bool) {

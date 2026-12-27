@@ -122,6 +122,11 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         Feedback.nativePage = { [weak self] in self.flatMap { p in p.store.item.map { ($0.pageURL.absoluteString, p.debugState) } } }
         store.start()
         watchAutoplay()
+        watchSmartCaptions()
+        SubtitleStore.shared.onUpdate = { [weak self] id in
+            guard let self, let active = self.coordinator.activeItem, active.id == id else { return }
+            self.updateSubtitle(for: active)
+        }
     }
 
     private func installHeader() {
@@ -207,6 +212,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             + trail.map(\.item) + [neighbors[.left], store.afterNext].compactMap { $0 })
         MediaView.warm(store.ahead)
         MediaView.warm(store.beside)
+        prefetchSubtitles()
         bindPlayers()
         updatePlacement()
         layoutPages()
@@ -804,6 +810,42 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         }
     }
 
+    private func watchSmartCaptions() {
+        withObservationTracking { _ = NativeSettings.shared.smartCaptions } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.smartCaptionsChanged()
+                self.watchSmartCaptions()
+            }
+        }
+    }
+
+    private func smartCaptionsChanged() {
+        if NativeSettings.shared.smartCaptions {
+            prefetchSubtitles()
+            if let active = coordinator.activeItem { updateSubtitle(for: active) }
+        } else {
+            for page in pages.values { page.subtitles.setText(nil) }
+        }
+    }
+
+    private func prefetchSubtitles() {
+        guard NativeSettings.shared.smartCaptions else { return }
+        let items = [settled, neighbors[.down], neighbors[.right], neighbors[.up]].compactMap { $0 }
+        SubtitleStore.shared.prefetch(items)
+    }
+
+    private func updateSubtitle(for item: FeedItem, at seconds: Double? = nil) {
+        guard let page = pages[item.id] else { return }
+        guard SubtitleLookup.shouldDisplay(enabled: NativeSettings.shared.smartCaptions, item: item),
+              let cues = SubtitleStore.shared.cues(for: item.id) else {
+            page.subtitles.setText(nil)
+            return
+        }
+        let t = seconds ?? coordinator.time(of: item).current
+        page.subtitles.setText(SubtitleLookup.cue(at: t, in: cues)?.text)
+    }
+
     // MARK: review mode (the site's /review: feed-client.tsx with library "review")
 
     /// The feed as it was, waiting for review mode to end.
@@ -941,13 +983,26 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         coordinator.setScrubbing(phase != .ended)
         coordinator.seek(to: fraction * d, tolerance: phase == .ended ? .zero : CMTime(seconds: 0.1, preferredTimescale: 600))
         pages[item.id]?.controls.update(current: fraction * d, duration: d)
+        updateSubtitle(for: item, at: fraction * d)
     }
 
     private func tick(_ item: FeedItem) {
-        // Asking a player for its time can hold up the main thread for whole frames: only while the answer is shown.
-        if let controls = pages[item.id]?.controls, controls.isShown {
+        let page = pages[item.id]
+        let controlsShown = page?.controls.isShown == true
+        let cues = SubtitleLookup.shouldDisplay(enabled: NativeSettings.shared.smartCaptions, item: item)
+            ? SubtitleStore.shared.cues(for: item.id)
+            : nil
+        // Asking a player for its time can hold up the main thread for whole frames: only while controls or captions need it.
+        if controlsShown || cues != nil {
             let t = coordinator.time(of: item)
-            controls.update(current: t.current, duration: t.duration)
+            if controlsShown { page?.controls.update(current: t.current, duration: t.duration) }
+            if let cues {
+                page?.subtitles.setText(SubtitleLookup.cue(at: t.current, in: cues)?.text)
+            } else {
+                page?.subtitles.setText(nil)
+            }
+        } else {
+            page?.subtitles.setText(nil)
         }
         #if DEBUG
         if CACurrentMediaTime() - lastDebug > 0.1 { updateDebug() }
@@ -960,7 +1015,14 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             page.controls.setMuted(muted)
             let active = page.item.id == coordinator.activeID
             page.controls.setPaused(active && coordinator.isPaused)
-            if !active { page.controls.hide() }     // so it opens clean when it comes back
+            if !active {
+                page.controls.hide()     // so it opens clean when it comes back
+                page.subtitles.setText(nil)
+            }
+        }
+        if let active = coordinator.activeItem {
+            prefetchSubtitles()
+            updateSubtitle(for: active)
         }
         updateDebug()
     }

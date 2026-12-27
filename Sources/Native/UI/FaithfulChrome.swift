@@ -252,6 +252,9 @@ struct FaithfulHeader: View {
                     Toggle(isOn: Binding { settings.autoplay } set: { settings.autoplay = $0 }) {
                         Label("Autoplay", systemImage: "play.square.stack")
                     }
+                    Toggle(isOn: Binding { settings.smartCaptions } set: { settings.smartCaptions = $0 }) {
+                        Label("Smart Captions", systemImage: "captions.bubble")
+                    }
                     Toggle(isOn: Binding { state.isGrid } set: { _ in actions.toggleGrid() }) {
                         Label("Grid View", systemImage: "square.grid.2x2")
                     }
