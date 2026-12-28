@@ -222,6 +222,8 @@ struct FaithfulHeader: View {
                     pill("random", lit: !topicLit, id: "chrome.random") { actions.goHome() }
                     pill("topic", lit: topicLit, id: "chrome.topic") { actions.openSideLane() }
                 }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
 
                 ZStack(alignment: .bottom) {
                     TextField("", text: $query)
@@ -235,7 +237,8 @@ struct FaithfulHeader: View {
                     Rectangle().fill(.white.opacity(0.5)).frame(height: 1).padding(.horizontal, 10)
                         .scaleEffect(x: searchFocused ? 1 : 0, anchor: .trailing).opacity(searchFocused ? 1 : 0)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .layoutPriority(0)
 
                 Button {
                     if !searchFocused { query = state.anchor?.kind == .search ? (label ?? "") : ""; searchFocused = true }
@@ -303,11 +306,13 @@ struct FaithfulHeader: View {
         ZStack {
             Button(action: actions.exitReview) {
                 (Text("review mode · ") + Text("exit").underline()).font(Inter.light(11)).foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     .reach(EdgeInsets(top: 10, leading: 24, bottom: 6, trailing: 24))
             }
             .buttonStyle(.plain).accessibilityLabel("Review mode, exit").accessibilityIdentifier("chrome.exitReview")
             if let n = review.count {
                 Text("count: \(n)").font(Inter.light(11)).monospacedDigit().foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     .frame(maxWidth: .infinity, alignment: .trailing).allowsHitTesting(false)
                     .accessibilityIdentifier("chrome.reviewCount")
             }
@@ -340,14 +345,18 @@ struct FaithfulHeader: View {
             searchFocused = false; action()
         } label: {
             Text(word).font(Inter.semibold(14))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(lit ? Color.black : .white.opacity(0.5))
                 .padding(.horizontal, 10).frame(height: 30)
+                .fixedSize(horizontal: true, vertical: false)
                 .background {
                     if lit { RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.5)).matchedGeometryEffect(id: "thumb", in: thumb) }
                 }
                 .reach(Self.reach(leading: 2, trailing: 3))
         }
         .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .simultaneousGesture(LongPressGesture(minimumDuration: ReviewHold.seconds, maximumDistance: ReviewHold.slop).onEnded { _ in hold() })
         .accessibilityIdentifier(id)
         .accessibilityAction(named: "Review mode", hold)
@@ -440,14 +449,23 @@ struct FaithfulSplash: View {
     /// Splash size: 45pt tall, at least 123 wide, 10pt corners, a 30% white hairline; label 14 semibold at 50%.
     private func tag(_ label: String, icon: AnyView?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) { if let icon { icon }; Text(label).font(Inter.semibold(14)) }
-                .foregroundStyle(.white).opacity(0.5)
-                .padding(.horizontal, 16).frame(minWidth: 123, minHeight: 45)
-                .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.01)))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.3), lineWidth: 1))
-                .contentShape(Rectangle())
+            HStack(spacing: 10) {
+                if let icon { icon }
+                Text(label)
+                    .font(Inter.semibold(14))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(.white).opacity(0.5)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 123, minHeight: 45)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.01)))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.3), lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .accessibilityIdentifier("chrome.tag.\(label)")
     }
 }
@@ -598,7 +616,9 @@ struct FaithfulItemOverlay: View {
             Button { actions.like(item) } label: {
                 HStack(spacing: 0) {
                     HeartGlyph(filled: liked).frame(width: 40, height: 44)
-                    Text("\(n)").font(Inter.regular(14)).monospacedDigit().frame(minWidth: 18, alignment: .leading)
+                    Text("\(n)").font(Inter.regular(14)).monospacedDigit()
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: 18, alignment: .leading)
                 }
                 .foregroundStyle(.white.opacity(liked ? 1 : 0.6)).padding(.trailing, 11).contentShape(Rectangle())
             }
@@ -744,6 +764,7 @@ struct FaithfulStatus: View {
                 Text(message).font(Inter.regular(14)).foregroundStyle(.white.opacity(0.45)).multilineTextAlignment(.center)
                 Button(action: retry) {
                     Text("Try again").font(Inter.medium(14)).foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 16).padding(.vertical, 8).background(Capsule().fill(.white.opacity(0.1)))
                 }
                 .buttonStyle(.plain).padding(.top, 8).accessibilityIdentifier("chrome.retry")

@@ -235,7 +235,10 @@ struct UpdatePromptOverlay: View {
                 } label: {
                     Text("Update in TestFlight")
                         .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .foregroundStyle(.black)
+                        .padding(.horizontal, 14)
                         .frame(maxWidth: .infinity)
                         .frame(height: 40)
                         .background(Color.white, in: Capsule())
@@ -249,12 +252,17 @@ struct UpdatePromptOverlay: View {
                     } label: {
                         Text("Later")
                             .font(.system(size: 14, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(.white.opacity(0.75))
                             .padding(.horizontal, 14)
                             .frame(height: 40)
+                            .fixedSize(horizontal: true, vertical: false)
                             .background(Color.white.opacity(0.10), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                     .accessibilityIdentifier("updatePrompt.dismiss")
                 }
             }
