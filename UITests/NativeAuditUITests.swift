@@ -53,14 +53,25 @@ final class NativeAuditUITests: NativeUITestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "✕ closes when empty")
 
         tap("chrome.search"); app.typeText("cat filming\n")
-        wait("the results slide in and play") { $0["depth"] == "1" && $0["active"]!.hasPrefix("fsearch") && $0["anchor"] == "cat_filming" && $0["playing"] == "1" }
+        wait("the results default to grid view") { $0["depth"] == "1" && $0["active"]!.hasPrefix("fsearch") && $0["anchor"] == "cat_filming" && $0["grid"] == "1" && $0["playing"] == "0" }
         XCTAssertEqual(find("chrome.anchorLabel").label, "cat filming")
+        XCTAssertTrue(find("feedGrid").exists)
         shot("search-results")
+        let firstTile = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.fsearch'")).firstMatch
+        XCTAssertTrue(firstTile.waitForExistence(timeout: 5), "search grid tile appears")
+        firstTile.tap()
+        wait("tapping a grid tile opens it in feed view and plays") { $0["depth"] == "1" && $0["active"]!.hasPrefix("fsearch") && $0["grid"] == "0" && $0["playing"] == "1" }
         swipe(0, -0.3)
         wait("results go on downwards") { $0["index"] == "1" && $0["active"]!.hasPrefix("fsearch") && $0["playing"] == "1" }
         tap("chrome.random")
-        wait("random goes home, to where the search was made") { $0["depth"] == "0" && $0["active"] == "fmain-0" && $0["playing"] == "1" }
+        wait("random goes home, to where the search was made") { $0["depth"] == "0" && $0["active"] == "fmain-0" && $0["grid"] == "0" && $0["playing"] == "1" }
         gone("chrome.anchorLabel")
+
+        // Searching again and tapping Random directly from the grid restores normal feed playback.
+        tap("chrome.search"); app.typeText("cat filming\n")
+        wait("search defaults to grid again") { $0["depth"] == "1" && $0["anchor"] == "cat_filming" && $0["grid"] == "1" && $0["playing"] == "0" }
+        tap("chrome.random")
+        wait("random exits search grid cleanly") { $0["depth"] == "0" && $0["active"] == "fmain-0" && $0["grid"] == "0" && $0["playing"] == "1" }
     }
 
     func testTopicPillAndRandomFromDeep() {
@@ -290,9 +301,14 @@ final class NativeAuditUITests: NativeUITestCase {
         tap("chrome.topic"); wait("live topic", timeout: 20) { $0["depth"] == "1" }
         usleep(500_000); watch("related"); shot("live-related")
         tap("chrome.search"); app.typeText("cat\n")
-        wait("live search", timeout: 20) { $0["anchor"] == "cat" }
+        wait("live search", timeout: 20) { $0["anchor"] == "cat" && $0["grid"] == "1" }
+        shot("live-search-grid")
+        let firstTile = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'grid.tile.'")).firstMatch
+        XCTAssertTrue(firstTile.waitForExistence(timeout: 5), "live search grid tiles appear")
+        firstTile.tap()
+        wait("live search item plays", timeout: 10) { $0["anchor"] == "cat" && $0["grid"] == "0" }
         usleep(500_000); watch("search"); shot("live-search")
-        tap("chrome.random"); wait("live home") { $0["depth"] == "0" }
+        tap("chrome.random"); wait("live home") { $0["depth"] == "0" && $0["grid"] == "0" }
         tap("chrome.topics"); _ = find("chrome.tag.Latest", timeout: 15); shot("live-splash")
         tap("chrome.tag.Latest"); wait("live latest", timeout: 20) { $0["anchor"] == "Latest" }
         usleep(500_000); watch("latest"); shot("live-latest")

@@ -570,6 +570,8 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     /// Set while a header action waits for the network: what to slide to when it is in. A swipe or another action
     /// replaces it, so an answer that comes late never moves a feed the reader has moved on from.
     private var pendingSlide: (dir: PageDirection, from: String?)?
+    /// True while sliding into newly submitted search results so they default to grid view on settle.
+    private var openGridOnSearchCommit = false
 
     private func slideWhenReady(_ dir: PageDirection) {
         pendingSlide = (dir, settled?.id)
@@ -605,6 +607,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     /// "topic": branch off this item. Its related items are usually here already; if not, slide when they are.
     private func openSideLane() {
         guard store.item != nil, !store.atStart else { return }
+        if headerState.isGrid, store.lane.anchor?.kind == .search { setGrid(false) }
         completeSpring()
         promise(.right)
         slideWhenReady(.right)
@@ -612,7 +615,10 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     }
 
     private func search(_ query: String) {
-        guard store.lane.anchor?.kind != .search || store.lane.anchor?.key != query else { return }
+        if store.lane.anchor?.kind == .search, store.lane.anchor?.key == query {
+            if !headerState.isGrid { setGrid(true) }
+            return
+        }
         guard store.current != nil, !store.atStart else { return openFeed(FeedAnchor(kind: .search, key: query, label: query)) }
         completeSpring()
         promised = true     // answer the reader at once
@@ -623,12 +629,22 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
                 guard settled?.id == from else { return syncHeader() }
                 let found = try await store.search(query)
                 guard store === self.store else { return }
-                if found { slideWhenReady(.right) } else { syncHeader(); say("No memes found", "Nothing matched “\(query)”.") }
-            } catch { syncHeader(); say("Couldn't search", "tyDB didn't answer. Try again in a moment.") }
+                if found {
+                    openGridOnSearchCommit = true
+                    slideWhenReady(.right)
+                } else {
+                    openGridOnSearchCommit = false
+                    syncHeader(); say("No memes found", "Nothing matched “\(query)”.")
+                }
+            } catch {
+                openGridOnSearchCommit = false
+                syncHeader(); say("Couldn't search", "tyDB didn't answer. Try again in a moment.")
+            }
         }
     }
 
     private func goHome() {
+        if headerState.isGrid, store.lane.anchor?.kind == .search { setGrid(false) }
         completeSpring()
         promised = true
         setHeader(nil, side: false)
@@ -647,6 +663,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     /// From the start screen: fetch the new feed, then scroll down into it. Leaving the start screen first, or picking
     /// something else, calls it off.
     private func openFeed(_ anchor: FeedAnchor?) {
+        if anchor?.kind != .search, headerState.isGrid, store.lane.anchor?.kind == .search { setGrid(false) }
         completeSpring()
         opening += 1
         let mine = opening, fromStart = store.atStart, store = store
@@ -657,7 +674,14 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
                     called = opening != mine || store.atStart != fromStart || axis != nil
                     return !called
                 }
-                if found { if fromStart { slideWhenReady(.down) } }
+                if found {
+                    if fromStart {
+                        openGridOnSearchCommit = (anchor?.kind == .search)
+                        slideWhenReady(.down)
+                    } else if anchor?.kind == .search {
+                        setGrid(true)
+                    }
+                }
                 else if !called { say("No memes found", "Nothing matched “\(anchor?.label ?? "random")”.") }
             } catch { if opening == mine { say("Couldn't load the feed", "tyDB didn't answer. Try again in a moment.") } }
         }
@@ -737,6 +761,10 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         store.startAbove = false
         if store.atStart { setImmersive(false) }
         rebuild()
+        if openGridOnSearchCommit {
+            openGridOnSearchCommit = false
+            if store.lane.anchor?.kind == .search { setGrid(true) }
+        }
     }
 
     private var pagerPan: UIPanGestureRecognizer?
@@ -1060,6 +1088,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         Task { [source = store.source] in
             if let item = try? await source.item(id: id) {
                 self.exitReview()
+                if self.headerState.isGrid { self.setGrid(false) }
                 self.settleNow()
                 self.store.show(item)
             } else {
@@ -1074,6 +1103,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             let items = await FeedStore.resolveWidgetHistory(tappedID: id, source: source)
             if !items.isEmpty {
                 self.exitReview()
+                if self.headerState.isGrid { self.setGrid(false) }
                 self.settleNow()
                 self.store.showWidgetHistory(items)
             } else {
