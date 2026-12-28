@@ -16,6 +16,7 @@ struct NativeRoot: View {
             } else {
                 FeedPager(link: link)
                 SaveOverlay().frame(maxHeight: .infinity, alignment: .top)
+                UpdatePromptOverlay()
             }
         }
         .ignoresSafeArea()

@@ -100,6 +100,9 @@ struct tyDBApp: App {
                         await MemeLiveActivityManager.shared.ensureRunningIfEnabled()
                     }
                     Task {
+                        await UpdateManager.shared.checkIfNeeded()
+                    }
+                    Task {
                         // Uploads wait their turn: at launch the connection belongs to the first video.
                         if !launched { launched = true; try? await Task.sleep(for: .seconds(4)) }
                         await ShareQueue.shared.processPending()
