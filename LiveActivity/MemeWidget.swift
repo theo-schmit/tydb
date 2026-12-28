@@ -21,8 +21,12 @@ struct MemeWidgetEntry: TimelineEntry {
 struct MemeTimelineProvider: TimelineProvider {
     static let batchCount = 12
     static let slot: TimeInterval = 3600
-    /// Looking for other people's rerolls between hourly switches. With the check just after each switch
-    /// that is 3 reloads an hour by day and 1 by night, about 58 a day; iOS allows a widget 40 to 70.
+    /// Refill every ~4 hours when a full multi-hour timeline is loaded (~6 reloads/day,
+    /// leaving huge margin inside iOS's 40–70/day WidgetKit budget).
+    static let timelineRefillInterval: TimeInterval = 4 * 3600
+    static let timelineMinFutureSlotsForRefill = 3
+    static let timelineRetryInterval: TimeInterval = 30 * 60
+    /// Looking for other people's rerolls between hourly switches (legacy 2-entry fallback).
     static let checkInterval: TimeInterval = 20 * 60
     static let quietHours = 0..<7
     static let retryInterval: TimeInterval = 15 * 60
@@ -44,7 +48,9 @@ struct MemeTimelineProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (MemeWidgetEntry) -> Void) {
         let showTitle = store.showWidgetTitle
-        if let cached = store.sharedState?.shown(at: .now).meme ?? store.loadCachedMemes().first {
+        if let cached = store.sharedTimelineState?.currentSlot(at: .now)?.meme
+            ?? store.sharedState?.shown(at: .now).meme
+            ?? store.loadCachedMemes().first {
             let image = store.loadImage(for: cached.id)
             completion(MemeWidgetEntry(date: .now, meme: cached, image: image, isPlaceholder: false, showTitle: showTitle))
             return
@@ -58,7 +64,7 @@ struct MemeTimelineProvider: TimelineProvider {
         let store = self.store
         let finish = SendableClosure(completion)
         Task {
-            var fetched = try? await store.fetchShared().meme
+            var fetched = try? await store.fetchSharedTimeline(hours: Self.batchCount).currentSlot(at: .now)?.meme
             if fetched == nil { fetched = try? await store.fetchBatch(count: 1).first }
             if let fetched {
                 let image = store.loadImage(for: fetched.id)
@@ -105,6 +111,16 @@ struct MemeTimelineProvider: TimelineProvider {
             }
         }
 
+        let savedTimeline = store.sharedTimelineState
+        if let savedTimeline, savedTimeline.isFresh(at: now) {
+            let timeline = sharedTimeline(savedTimeline, store: store, now: now, jitter: jitter)
+            if let displayed = timeline.entries.first?.meme {
+                store.recordSharedHistory(displayed)
+                await syncLiveActivity(displayed)
+            }
+            return timeline
+        }
+
         let saved = store.sharedState
         if let saved, saved.isFresh(at: now) {
             let timeline = sharedTimeline(saved, store: store, now: now, jitter: jitter)
@@ -115,8 +131,8 @@ struct MemeTimelineProvider: TimelineProvider {
             return timeline
         }
         do {
-            let state = try await store.fetchShared()
-            let timeline = sharedTimeline(state, store: store, now: now, jitter: jitter)
+            let timelineState = try await store.fetchSharedTimeline(hours: Self.batchCount)
+            let timeline = sharedTimeline(timelineState, store: store, now: now, jitter: jitter)
             if let displayed = timeline.entries.first?.meme {
                 store.recordSharedHistory(displayed)
                 await syncLiveActivity(displayed)
@@ -125,6 +141,14 @@ struct MemeTimelineProvider: TimelineProvider {
         } catch is SharedWidgetUnavailable {
             // The batch below, looking again in an hour whether the server has it by then.
         } catch {
+            if let savedTimeline {
+                let timeline = sharedTimeline(savedTimeline, store: store, now: now, jitter: jitter, retrying: true)
+                if let displayed = timeline.entries.first?.meme {
+                    store.recordSharedHistory(displayed)
+                    await syncLiveActivity(displayed)
+                }
+                return timeline
+            }
             if let saved {
                 let timeline = sharedTimeline(saved, store: store, now: now, jitter: jitter, retrying: true)
                 if let displayed = timeline.entries.first?.meme {
@@ -165,6 +189,80 @@ struct MemeTimelineProvider: TimelineProvider {
         let sec = floor(date.timeIntervalSince1970)
         let flooredHour = sec - sec.truncatingRemainder(dividingBy: slot)
         return Date(timeIntervalSince1970: flooredHour + slot)
+    }
+
+    /// Multi-hour shared timeline stamped at exact `:00` top-of-hour boundaries (up to 12 entries),
+    /// so iOS WidgetKit flips locally on every `:00` without network wakes or app opens.
+    static func sharedTimeline(
+        _ state: SharedWidgetTimelineState,
+        store: MemeWidgetStore,
+        now: Date,
+        jitter: TimeInterval,
+        retrying: Bool = false
+    ) -> Timeline<MemeWidgetEntry> {
+        let showTitle = store.showWidgetTitle
+        let upcoming = state.upcomingSlots(at: now)
+        guard let first = upcoming.first else {
+            let empty = MemeWidgetEntry(date: now, meme: nil, image: nil, isPlaceholder: false, showTitle: showTitle)
+            return Timeline(entries: [empty], policy: .after(now.addingTimeInterval(timelineRetryInterval)))
+        }
+
+        let currentEntry = MemeWidgetEntry(
+            date: now,
+            meme: first.meme,
+            image: store.loadImage(for: first.meme.id),
+            isPlaceholder: false,
+            showTitle: showTitle
+        )
+        var entries = [currentEntry]
+        entries.reserveCapacity(min(batchCount, upcoming.count))
+
+        var lastDate = now
+        for (offset, slot) in upcoming.dropFirst().prefix(batchCount - 1).enumerated() {
+            guard let image = store.loadImage(for: slot.meme.id) else { continue }
+            let step = offset + 1
+            let rawDate = state.localDate(for: slot.slotStart)
+            // Clamp against phone clock set-back so each slot is never more than `step` hours ahead.
+            let clampedDate = min(rawDate, now.addingTimeInterval(Double(step) * Self.slot))
+            guard clampedDate > lastDate else { continue }
+            entries.append(
+                MemeWidgetEntry(
+                    date: clampedDate,
+                    meme: slot.meme,
+                    image: image,
+                    isPlaceholder: false,
+                    showTitle: showTitle
+                )
+            )
+            lastDate = clampedDate
+        }
+
+        let firstExpiresAt = min(state.localDate(for: first.expiresAt), now.addingTimeInterval(Self.slot))
+        let reload: Date
+        if retrying {
+            reload = now.addingTimeInterval(timelineRetryInterval)
+        } else {
+            reload = nextTimelineRefill(now: now, entries: entries, firstExpiresAt: firstExpiresAt, jitter: jitter)
+        }
+        return Timeline(entries: entries, policy: .after(reload))
+    }
+
+    /// Refill ~4 hours ahead when stocked with >= 3 future hourly slots (~6 reloads/day);
+    /// otherwise refill right after the next `:00` switch.
+    static func nextTimelineRefill(
+        now: Date,
+        entries: [MemeWidgetEntry],
+        firstExpiresAt: Date,
+        jitter: TimeInterval
+    ) -> Date {
+        let futureCount = max(0, entries.count - 1)
+        if futureCount >= timelineMinFutureSlotsForRefill {
+            return now.addingTimeInterval(timelineRefillInterval + jitter)
+        }
+        if entries.count >= 2 {
+            return max(now, entries[1].date).addingTimeInterval(jitter)
+        }
+        return max(now, firstExpiresAt).addingTimeInterval(jitter)
     }
 
     /// Today's meme now and the announced next one on the top of the hour (`:00`), so every phone switches

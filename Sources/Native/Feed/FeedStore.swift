@@ -198,6 +198,7 @@ final class FeedStore {
         }
 
         let localCandidates = [widgetStore.sharedState?.meme, widgetStore.sharedState?.next].compactMap { $0 }
+            + (widgetStore.sharedTimelineState?.slots.map(\.meme) ?? [])
             + widgetStore.loadSharedHistory()
             + widgetStore.loadCachedMemes()
         if let local = localCandidates.first(where: { $0.id == tappedID }) {

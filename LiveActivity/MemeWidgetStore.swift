@@ -27,6 +27,88 @@ public struct SharedWidgetState: Codable, Equatable, Sendable {
     public func isFresh(at now: Date) -> Bool { abs(now.timeIntervalSince(receivedAt)) < 5 }
 }
 
+/// One top-of-hour (`:00`) slot in the pre-scheduled shared widget timeline.
+public struct SharedWidgetSlot: Codable, Equatable, Sendable {
+    public let meme: CachedMeme
+    public let version: Int
+    public let slotStart: Date
+    public let expiresAt: Date
+
+    public init(meme: CachedMeme, version: Int, slotStart: Date, expiresAt: Date) {
+        self.meme = meme
+        self.version = version
+        self.slotStart = slotStart
+        self.expiresAt = expiresAt
+    }
+}
+
+/// Multi-hour shared widget timeline from `/api/widget/timeline?hours=12`, stored in the App Group
+/// so WidgetKit can flip locally on every `:00` boundary for up to 12 hours without network wakes.
+public struct SharedWidgetTimelineState: Codable, Equatable, Sendable {
+    public let slots: [SharedWidgetSlot]
+    /// The server's clock when it answered.
+    public let serverNow: Date
+    /// This phone's clock at that moment. Paired with `serverNow`, maps server timestamps onto
+    /// phone time regardless of clock skew.
+    public let receivedAt: Date
+
+    public init(slots: [SharedWidgetSlot], serverNow: Date, receivedAt: Date) {
+        self.slots = slots
+        self.serverNow = serverNow
+        self.receivedAt = receivedAt
+    }
+
+    /// Maps a server timestamp onto this phone's clock.
+    public func localDate(for serverDate: Date) -> Date {
+        receivedAt.addingTimeInterval(serverDate.timeIntervalSince(serverNow))
+    }
+
+    /// Active slot at `now` (in phone time), or the last slot if all slots have elapsed.
+    public func currentSlot(at now: Date) -> SharedWidgetSlot? {
+        guard !slots.isEmpty else { return nil }
+        let serverTime = serverNow.addingTimeInterval(now.timeIntervalSince(receivedAt))
+        return slots.last(where: { $0.slotStart <= serverTime }) ?? slots.first
+    }
+
+    /// The currently active slot plus all strictly future slots at `now`.
+    public func upcomingSlots(at now: Date) -> [SharedWidgetSlot] {
+        guard !slots.isEmpty else { return [] }
+        let serverTime = serverNow.addingTimeInterval(now.timeIntervalSince(receivedAt))
+        let activeIndex = slots.lastIndex(where: { $0.slotStart <= serverTime }) ?? 0
+        return Array(slots[activeIndex...])
+    }
+
+    /// Count of strictly future `:00` slots remaining after `now`.
+    public func futureSlotCount(at now: Date) -> Int {
+        let serverTime = serverNow.addingTimeInterval(now.timeIntervalSince(receivedAt))
+        return slots.filter { $0.slotStart > serverTime }.count
+    }
+
+    /// Very recently fetched (< 30s) and still stocked with plenty of future hourly slots.
+    public func isFresh(at now: Date, minFutureSlots: Int = 6) -> Bool {
+        abs(now.timeIntervalSince(receivedAt)) < 30 && futureSlotCount(at: now) >= minFutureSlots
+    }
+
+    /// Derives a 2-slot `SharedWidgetState` at `now` so `MemeLiveActivityManager` and
+    /// `WidgetHistory` stay 100% consistent with the multi-hour timeline.
+    public func asSharedState(at now: Date) -> SharedWidgetState? {
+        let upcoming = upcomingSlots(at: now)
+        guard let current = upcoming.first else { return nil }
+        let next = upcoming.count > 1 ? upcoming[1] : nil
+        let localExpiry = localDate(for: current.expiresAt)
+        let remaining = min(max(localExpiry.timeIntervalSince(now), 0), 3600)
+        let approxServerNow = serverNow.addingTimeInterval(now.timeIntervalSince(receivedAt))
+        return SharedWidgetState(
+            meme: current.meme,
+            next: next?.meme,
+            version: current.version,
+            serverNow: approxServerNow,
+            receivedAt: now,
+            remaining: remaining
+        )
+    }
+}
+
 /// The server has no shared widget (yet): behave as before it existed.
 public struct SharedWidgetUnavailable: Error {}
 
@@ -46,10 +128,13 @@ public final class MemeWidgetStore: @unchecked Sendable {
     public static let maxHistoryCount = 20
     public static let showTitleKey = "tydb.widget.showTitle"
     private static let sharedStateKey = "tydb.widget.shared"
+    private static let sharedTimelineKey = "tydb.widget.sharedTimeline"
     private static let sharedHistoryKey = "tydb.widget.sharedHistory"
     private static let hydratedHistoryKey = "tydb.widget.hydratedHistory"
     private static let userAgent = "tyDB-iOS/1"
-    private static let maxThumbnailPixelSize = 720
+    /// Downsample ceiling tuned for 12-entry WidgetKit timelines: worst-case 540x540 RGBA is
+    /// ~1.11 MiB per entry (~13.4 MiB for 12 entries), staying safely under iOS's 30 MB Jetsam cap.
+    static let maxThumbnailPixelSize = 540
     private static let jpegQuality: CGFloat = 0.82
     private static let defaultsKey = "tydb.widget.cachedMemes"
     private static let pinnedMemeKey = "tydb.widget.pinnedMemeId"
@@ -188,9 +273,133 @@ public final class MemeWidgetStore: @unchecked Sendable {
         stateLock.withLock { readSharedState() }
     }
 
+    public var sharedTimelineState: SharedWidgetTimelineState? {
+        stateLock.withLock { readSharedTimelineState() }
+    }
+
     private func readSharedState() -> SharedWidgetState? {
         userDefaults.data(forKey: Self.sharedStateKey)
             .flatMap { try? JSONDecoder().decode(SharedWidgetState.self, from: $0) }
+    }
+
+    private func readSharedTimelineState() -> SharedWidgetTimelineState? {
+        userDefaults.data(forKey: Self.sharedTimelineKey)
+            .flatMap { try? JSONDecoder().decode(SharedWidgetTimelineState.self, from: $0) }
+    }
+
+    /// Pre-scheduled multi-hour shared timeline from `/api/widget/timeline?hours=12`,
+    /// pre-downloading downsampled thumbnails for all upcoming `:00` slots.
+    /// Gracefully falls back to `/api/widget/current` if an older server returns `404`.
+    public func fetchSharedTimeline(hours: Int = 12) async throws -> SharedWidgetTimelineState {
+        let clamped = max(1, min(24, hours))
+        var request = URLRequest(url: try Self.apiURL("/timeline?hours=\(clamped)"))
+        request.timeoutInterval = 15
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await session.data(for: request)
+        let receivedAt = Date.now
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+
+        if http.statusCode == 404 {
+            // Older server without /api/widget/timeline: fall back cleanly to /api/widget/current.
+            // If /api/widget/current also returns 404, fetchShared() throws SharedWidgetUnavailable.
+            let current = try await fetchShared()
+            let slot0End = current.serverNow.addingTimeInterval(current.remaining)
+            let slot0Start = slot0End.addingTimeInterval(-3600)
+            var slots = [
+                SharedWidgetSlot(
+                    meme: current.meme,
+                    version: current.version,
+                    slotStart: slot0Start,
+                    expiresAt: slot0End
+                )
+            ]
+            if let next = current.next {
+                slots.append(
+                    SharedWidgetSlot(
+                        meme: next,
+                        version: current.version + 1,
+                        slotStart: slot0End,
+                        expiresAt: slot0End.addingTimeInterval(3600)
+                    )
+                )
+            }
+            return SharedWidgetTimelineState(
+                slots: slots,
+                serverNow: current.serverNow,
+                receivedAt: current.receivedAt
+            )
+        }
+
+        guard http.statusCode == 200,
+              let body = try? JSONDecoder().decode(TimelineAPIResponse.self, from: data),
+              let serverNow = Self.parseServerDate(body.serverNow),
+              let firstEntry = body.entries.first,
+              firstEntry.meme.mediaType == "image" else {
+            throw URLError(.badServerResponse)
+        }
+
+        struct ParsedEntry: Sendable {
+            let slotStart: Date
+            let expiresAt: Date
+            let version: Int
+            let meme: WidgetAPIItem
+        }
+
+        let parsed: [ParsedEntry] = body.entries.compactMap { entry in
+            guard entry.meme.mediaType == "image",
+                  let start = Self.parseServerDate(entry.slotStart),
+                  let end = Self.parseServerDate(entry.expiresAt) else {
+                return nil
+            }
+            return ParsedEntry(slotStart: start, expiresAt: end, version: entry.version, meme: entry.meme)
+        }
+        guard !parsed.isEmpty else { throw URLError(.badServerResponse) }
+
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+
+        let aspects = await withTaskGroup(of: (Int, Double?).self) { group in
+            for (index, entry) in parsed.enumerated() {
+                group.addTask {
+                    let aspect = await self.cachedAspect(for: entry.meme)
+                    return (index, aspect)
+                }
+            }
+            var out = Array<Double?>(repeating: nil, count: parsed.count)
+            for await (index, aspect) in group {
+                out[index] = aspect
+            }
+            return out
+        }
+
+        // Without the current slot's image, keep whatever is already on screen rather than "Not downloaded".
+        if aspects[0] == nil,
+           sharedTimelineState != nil || sharedState != nil || !loadCachedMemes().isEmpty {
+            throw URLError(.cannotLoadFromNetwork)
+        }
+
+        var slots: [SharedWidgetSlot] = []
+        slots.reserveCapacity(parsed.count)
+        for (index, entry) in parsed.enumerated() {
+            // Skip future slots whose thumbnail failed to download so we never flip to an empty card.
+            if index > 0 && aspects[index] == nil { continue }
+            slots.append(
+                SharedWidgetSlot(
+                    meme: CachedMeme(entry.meme, aspectRatio: aspects[index] ?? 1),
+                    version: entry.version,
+                    slotStart: entry.slotStart,
+                    expiresAt: entry.expiresAt
+                )
+            )
+        }
+
+        let state = SharedWidgetTimelineState(
+            slots: slots,
+            serverNow: serverNow,
+            receivedAt: receivedAt
+        )
+        return adoptTimeline(state)
     }
 
     /// What everyone sees now, with its image and the next one's on disk.
@@ -223,14 +432,17 @@ public final class MemeWidgetStore: @unchecked Sendable {
         let receivedAt = Date.now
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if http.statusCode == 404 {
-            stateLock.withLock { userDefaults.removeObject(forKey: Self.sharedStateKey) }
+            stateLock.withLock {
+                userDefaults.removeObject(forKey: Self.sharedStateKey)
+                userDefaults.removeObject(forKey: Self.sharedTimelineKey)
+            }
             throw SharedWidgetUnavailable()
         }
         guard http.statusCode == 200,
               let body = try? JSONDecoder().decode(SharedAPIResponse.self, from: data),
               let item = body.meme, item.mediaType == "image",
-              let serverNow = try? Self.serverTime.parse(body.serverNow),
-              let expiresAt = try? Self.serverTime.parse(body.expiresAt) else {
+              let serverNow = Self.parseServerDate(body.serverNow),
+              let expiresAt = Self.parseServerDate(body.expiresAt) else {
             throw URLError(.badServerResponse)
         }
 
@@ -262,12 +474,45 @@ public final class MemeWidgetStore: @unchecked Sendable {
                 return (saved, Set(readSharedHistory().map(\.id)))
             }
             userDefaults.set(try? JSONEncoder().encode(state), forKey: Self.sharedStateKey)
+            // Clear any older multi-hour timeline so a reroll or direct /current fetch takes effect immediately.
+            if let savedTimeline = readSharedTimelineState(), savedTimeline.serverNow <= state.serverNow {
+                userDefaults.removeObject(forKey: Self.sharedTimelineKey)
+            }
             let history = prependSharedHistoryLocked(state.meme)
             return (state, Set(history.map(\.id)))
         }
         // Keep current, next, and recent widget history images on disk for offline backlog browsing.
         cleanupStaleImages(keeping: historyIDs.union([current.meme.id, current.next?.id ?? ""]), olderThan: 3600)
         return current
+    }
+
+    /// Saves the multi-hour timeline and keeps `sharedState` + `sharedHistory` synced.
+    private func adoptTimeline(_ state: SharedWidgetTimelineState) -> SharedWidgetTimelineState {
+        let (adopted, keepIDs) = stateLock.withLock { () -> (SharedWidgetTimelineState, Set<String>) in
+            if let saved = readSharedTimelineState(), saved.serverNow > state.serverNow {
+                let ids = Set(saved.slots.map(\.meme.id)).union(readSharedHistory().map(\.id))
+                return (saved, ids)
+            }
+            userDefaults.set(try? JSONEncoder().encode(state), forKey: Self.sharedTimelineKey)
+            if let derived = state.asSharedState(at: state.receivedAt) {
+                if let savedShared = readSharedState(), savedShared.serverNow > derived.serverNow {
+                    // Keep strictly newer sharedState intact.
+                } else {
+                    userDefaults.set(try? JSONEncoder().encode(derived), forKey: Self.sharedStateKey)
+                }
+            }
+            let history: [CachedMeme]
+            if let currentMeme = state.slots.first?.meme {
+                history = prependSharedHistoryLocked(currentMeme)
+            } else {
+                history = readSharedHistory()
+            }
+            let ids = Set(state.slots.map(\.meme.id)).union(history.map(\.id))
+            return (state, ids)
+        }
+        // Preserve ALL scheduled timeline slot thumbnails + recent widget history on disk.
+        cleanupStaleImages(keeping: keepIDs, olderThan: 3600)
+        return adopted
     }
 
     // MARK: - Shared widget history cache (App Group fallback for offline / older servers)
@@ -329,6 +574,11 @@ public final class MemeWidgetStore: @unchecked Sendable {
     }
 
     private static let serverTime = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let serverTimeNoFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    private static func parseServerDate(_ raw: String) -> Date? {
+        (try? serverTime.parse(raw)) ?? (try? serverTimeNoFraction.parse(raw))
+    }
 
     /// The aspect of the item's cached image, downloading it if needed; nil when there is none.
     private func cachedAspect(for item: WidgetAPIItem?) async -> Double? {
@@ -437,6 +687,18 @@ private struct SharedAPIResponse: Decodable {
     let version: Int
     let expiresAt: String
     let serverNow: String
+}
+
+private struct TimelineAPIResponse: Decodable {
+    let entries: [TimelineAPIEntry]
+    let serverNow: String
+}
+
+private struct TimelineAPIEntry: Decodable {
+    let slotStart: String
+    let expiresAt: String
+    let version: Int
+    let meme: WidgetAPIItem
 }
 
 private extension CachedMeme {

@@ -16,16 +16,28 @@ final class SharedWidgetTests: XCTestCase {
         private let lock = NSLock()
         private var _version = 1, _skew: TimeInterval = 0, _left: TimeInterval = 3600
         private var _batch = 0, _mode = "shared", _type = "image", _nextType = "image"
+        private var _timelineSupported = true, _largeImages = false
         var version: Int { get { lock.withLock { _version } } set { lock.withLock { _version = newValue } } }
         var skew: TimeInterval { get { lock.withLock { _skew } } set { lock.withLock { _skew = newValue } } }
         var left: TimeInterval { get { lock.withLock { _left } } set { lock.withLock { _left = newValue } } }
         var mode: String { get { lock.withLock { _mode } } set { lock.withLock { _mode = newValue } } }   // shared | old | offline | broken
         var type: String { get { lock.withLock { _type } } set { lock.withLock { _type = newValue } } }
         var nextType: String { get { lock.withLock { _nextType } } set { lock.withLock { _nextType = newValue } } }
+        var timelineSupported: Bool { get { lock.withLock { _timelineSupported } } set { lock.withLock { _timelineSupported = newValue } } }
+        var largeImages: Bool { get { lock.withLock { _largeImages } } set { lock.withLock { _largeImages = newValue } } }
 
         static let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 20)).image {
             UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
         }.jpegData(compressionQuality: 0.8)!
+
+        static let largeJPEG: Data = {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            return UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 1200), format: format).image { ctx in
+                UIColor.systemIndigo.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 1200))
+            }.jpegData(compressionQuality: 0.85)!
+        }()
 
         func answer(_ request: URLRequest, _ body: Data?) throws -> (HTTPURLResponse, Data) {
             let path = request.url!.path
@@ -33,7 +45,7 @@ final class SharedWidgetTests: XCTestCase {
                 (HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!, data)
             }
             if mode == "offline" { throw URLError(.notConnectedToInternet) }
-            if path.hasSuffix(".jpg") { return reply(200, Self.jpeg) }
+            if path.hasSuffix(".jpg") { return reply(200, largeImages ? Self.largeJPEG : Self.jpeg) }
             if mode == "broken" { return reply(500, Data("{}".utf8)) }
             func item(_ id: String, _ type: String) -> [String: String] {
                 ["id": id, "title": "Meme \(id)", "mediaType": type, "thumbnailUrl": "https://media.test/\(id).jpg", "url": "https://memes.test/v/\(id)"]
@@ -43,6 +55,29 @@ final class SharedWidgetTests: XCTestCase {
                 return reply(200, try JSONSerialization.data(withJSONObject: ["items": [item("video", "video")] + (first..<first + 12).map { item("b\($0)", "image") }]))
             }
             if mode == "old" { return reply(404, Data("<html>".utf8)) }
+            if path == "/api/widget/timeline" {
+                if !timelineSupported { return reply(404, Data("<html>".utf8)) }
+                let queryItems = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+                let hours = min(24, max(1, Int(queryItems?.first(where: { $0.name == "hours" })?.value ?? "12") ?? 12))
+                let now = Date.now.addingTimeInterval(skew), style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+                let slot0End = now.addingTimeInterval(left)
+                let slot0Start = slot0End.addingTimeInterval(-3600)
+                let entries: [[String: Any]] = (0..<hours).map { h in
+                    let start = slot0Start.addingTimeInterval(Double(h) * 3600)
+                    let end = slot0End.addingTimeInterval(Double(h) * 3600)
+                    let slotType = h == 0 ? type : nextType
+                    return [
+                        "slotStart": start.formatted(style),
+                        "expiresAt": end.formatted(style),
+                        "version": version + h,
+                        "meme": item("m\(version + h)", slotType),
+                    ]
+                }
+                return reply(200, try JSONSerialization.data(withJSONObject: [
+                    "entries": entries,
+                    "serverNow": now.formatted(style),
+                ] as [String: Any]))
+            }
             if path == "/api/widget/reroll", let body, let sent = try JSONSerialization.jsonObject(with: body) as? [String: Int], sent["version"] == version {
                 version += 1; left = 3600
             }
@@ -106,11 +141,77 @@ final class SharedWidgetTests: XCTestCase {
 
     func testShowsTheSharedMemeAndSwitchesOnTheHourByItself() async {
         let now = Date.now
-        let t = await timeline(at: now)
-        XCTAssertEqual(ids(t), ["m1", "m2"])
+        let t = await timeline(at: now, jitter: 30)
+        XCTAssertEqual(ids(t), (1...12).map { "m\($0)" })
         XCTAssertTrue(t.entries.allSatisfy { $0.image != nil && $0.meme?.mediaType == .image })
+        for h in 1..<12 {
+            XCTAssertEqual(t.entries[h].date.timeIntervalSince(now), Double(h) * 3600, accuracy: 3)
+        }
+        XCTAssertEqual(reload(t, after: now), 4 * 3600 + 30, accuracy: 3)
+        XCTAssertEqual(calls, ["GET /api/widget/timeline"])
+    }
+
+    func testTwelveTimelineEntriesStayWellBelowWidgetKitMemoryBudget() async {
+        server.largeImages = true
+        let now = Date.now
+        let t = await timeline(at: now)
+        XCTAssertEqual(t.entries.count, 12)
+
+        var totalDecodedBytes = 0
+        for entry in t.entries {
+            guard let cg = entry.image?.cgImage else {
+                XCTFail("Missing decoded CGImage for \(entry.meme?.id ?? "nil")")
+                continue
+            }
+            XCTAssertLessThanOrEqual(max(cg.width, cg.height), MemeWidgetStore.maxThumbnailPixelSize)
+            totalDecodedBytes += cg.bytesPerRow * cg.height
+        }
+        let totalMB = Double(totalDecodedBytes) / (1024 * 1024)
+        print(String(format: "12-entry timeline decoded RGBA memory: %.2f MiB (%d bytes)", totalMB, totalDecodedBytes))
+        // WidgetKit Jetsam ceiling is 30 MB; 12 downsampled 540px entries must stay well under 20 MiB.
+        XCTAssertLessThan(totalDecodedBytes, 20 * 1024 * 1024)
+    }
+
+    func testOfflineFallbackServesRemainingFutureHourlySlotsFromCache() async {
+        let start = Date.now
+        server.left = 3600
+        let initial = await timeline(at: start)
+        XCTAssertEqual(ids(initial), (1...12).map { "m\($0)" })
+
+        // Go offline and advance 5h30m: slots m1..m5 have elapsed, m6 is active now, m7..m12 remain.
+        server.mode = "offline"
+        let later = start.addingTimeInterval(5 * 3600 + 1800)
+        let offline = await timeline(at: later)
+        XCTAssertEqual(ids(offline), (6...12).map { "m\($0)" })
+        XCTAssertTrue(offline.entries.allSatisfy { $0.image != nil })
+        XCTAssertEqual(offline.entries[0].date.timeIntervalSince(later), 0, accuracy: 1)
+        for i in 1..<offline.entries.count {
+            let expectedOffset = 1800 + Double(i - 1) * 3600
+            XCTAssertEqual(offline.entries[i].date.timeIntervalSince(later), expectedOffset, accuracy: 3)
+        }
+        XCTAssertEqual(reload(offline, after: later), MemeTimelineProvider.timelineRetryInterval, accuracy: 1)
+    }
+
+    func testTimeline404GracefullyFallsBackToCurrentEndpoint() async {
+        server.timelineSupported = false
+        let now = Date.now
+        let t = await timeline(at: now, jitter: 25)
+        XCTAssertEqual(ids(t), ["m1", "m2"])
+        XCTAssertTrue(t.entries.allSatisfy { $0.image != nil })
         XCTAssertEqual(t.entries[1].date.timeIntervalSince(now), 3600, accuracy: 3)
-        XCTAssertEqual(calls, ["GET /api/widget/current"])
+        XCTAssertEqual(reload(t, after: now), 3625, accuracy: 3)
+        XCTAssertEqual(calls, ["GET /api/widget/timeline", "GET /api/widget/current"])
+    }
+
+    func testEveryPreScheduledTimelineEntryTargetsItsOwnWidgetDeepLinkURL() async {
+        let t = await timeline()
+        XCTAssertEqual(t.entries.count, 12)
+        for (index, entry) in t.entries.enumerated() {
+            let meme = try! XCTUnwrap(entry.meme)
+            let url = TyDBSite.widgetMemeURL(from: meme.url, fallbackID: meme.id)
+            XCTAssertEqual(url.path, "/v/m\(index + 1)")
+            XCTAssertTrue(TyDBSite.isWidgetDeepLink(url))
+        }
     }
 
     func testChecksWithinTheHourAndJustAfterTheSwitch() {
@@ -161,7 +262,7 @@ final class SharedWidgetTests: XCTestCase {
         let t = await timeline()
         XCTAssertEqual(t.entries.first?.meme?.id, "m2")
         XCTAssertNotNil(t.entries.first?.image)
-        XCTAssertEqual(calls, ["GET /api/widget/current", "POST /api/widget/reroll"])
+        XCTAssertEqual(calls, ["GET /api/widget/timeline", "POST /api/widget/reroll"])
     }
 
     func testRerollAfterSomebodyElsesTakesTheirsInsteadOfSkippingIt() async {
@@ -197,13 +298,13 @@ final class SharedWidgetTests: XCTestCase {
             server.mode = mode
             let soon = Date.now.addingTimeInterval(600)
             let t = await timeline(at: soon)
-            XCTAssertEqual(ids(t), ["m1", "m2"])
-            XCTAssertEqual(reload(t, after: soon), 900, accuracy: 1)
+            XCTAssertEqual(ids(t), (1...12).map { "m\($0)" })
+            XCTAssertEqual(reload(t, after: soon), MemeTimelineProvider.timelineRetryInterval, accuracy: 1)
             let later = Date.now.addingTimeInterval(9 * 3600)
             let l = await timeline(at: later)
-            XCTAssertEqual(ids(l), ["m2"])
-            XCTAssertNotNil(l.entries[0].image)
-            XCTAssertEqual(reload(l, after: later), 900, accuracy: 1)
+            XCTAssertEqual(ids(l), ["m10", "m11", "m12"])
+            XCTAssertTrue(l.entries.allSatisfy { $0.image != nil })
+            XCTAssertEqual(reload(l, after: later), MemeTimelineProvider.timelineRetryInterval, accuracy: 1)
         }
     }
 
@@ -248,7 +349,7 @@ final class SharedWidgetTests: XCTestCase {
 
         server.mode = "shared"
         let s = await timeline()
-        XCTAssertEqual(ids(s), ["m1", "m2"])
+        XCTAssertEqual(ids(s), (1...12).map { "m\($0)" })
     }
 
     /// The old loop: rerolls put used memes back in the batch, and fast timelines went round it five times.
@@ -268,8 +369,8 @@ final class SharedWidgetTests: XCTestCase {
     func testOneMemeUntilTheServerSaysOtherwise() async {
         for minute in stride(from: 0.0, to: 60, by: 10) {
             server.left = 3600 - minute * 60
-            let t = await timeline(at: .now.addingTimeInterval(6))   // past "just received"
-            XCTAssertEqual(ids(t), ["m1", "m2"], "one now, the announced one on the hour, nothing else")
+            let t = await timeline(at: .now.addingTimeInterval(35))   // past "just received"
+            XCTAssertEqual(ids(t), (1...12).map { "m\($0)" }, "pre-scheduled hourly slots only, no random batch")
         }
         XCTAssertFalse(calls.contains("GET /api/widget"), "the batch is never loaded")
         XCTAssertTrue(store.loadCachedMemes().isEmpty)
