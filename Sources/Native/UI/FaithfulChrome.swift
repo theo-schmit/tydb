@@ -585,16 +585,16 @@ struct FaithfulItemOverlay: View {
     }
 
     private var flagButton: some View {
-        let flagged = flags.flagged.contains(item.id)
-        return actionButton(id: "chrome.flag", label: flagged ? "Flagged for review" : "Flag for review", lit: flagged) {
-            flags.flag(item, actions)
+        let flagged = flags.isFlagged(item.id)
+        return actionButton(id: "chrome.flag", label: flagged ? "Remove flag" : "Flag for review", lit: flagged) {
+            flags.toggle(item, actions)
         } icon: {
             ZStack {
                 if flagged { SVGPath(d: SiteIcon.flagFill).fill().frame(width: 22, height: 22) }
                 SiteGlyph(d: SiteIcon.flag)
             }
         }
-        .disabled(flagged)
+        .accessibilityAddTraits(flagged ? [.isSelected, .isToggle] : .isToggle)
     }
 
     private var saveButton: some View {
@@ -732,10 +732,12 @@ struct FaithfulItemOverlay: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// A 44pt round target around a 22pt mark; rest white 60%, the check and lit flag at full.
+    /// A 44pt square target around a 22pt mark; rest white 60%, the check and lit flag at full.
+    /// Using a full Rectangle contentShape keeps corner taps inside the 44×44 area from leaking
+    /// through to the caption's expand tap gesture.
     private func actionButton<I: View>(id: String, label: String, lit: Bool, action: @escaping () -> Void, @ViewBuilder icon: () -> I) -> some View {
         Button(action: action) {
-            icon().foregroundStyle(.white.opacity(lit ? 1 : 0.6)).frame(width: 44, height: 44).contentShape(Circle())
+            icon().foregroundStyle(.white.opacity(lit ? 1 : 0.6)).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label).accessibilityIdentifier(id)

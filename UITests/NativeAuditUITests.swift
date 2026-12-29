@@ -130,10 +130,42 @@ final class NativeAuditUITests: NativeUITestCase {
 
     // MARK: caption
 
+    func testFlagThenUnflagDoesNotExpandCaption() {
+        launch()
+        let titleBefore = find("chrome.title").frame
+        let flag = find("chrome.flag")
+        // Ensure we start unflagged even if a previous test run left UserDefaults dirty.
+        if flag.label == "Remove flag" {
+            tap("chrome.flag")
+            XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4))
+        }
+
+        // 1. Flag the item — must NOT expand the caption text.
+        tap("chrome.flag")
+        XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4), "first tap flags")
+        usleep(350_000)
+        XCTAssertEqual(find("chrome.title").frame.width, titleBefore.width, accuracy: 2, "flagging must not expand caption")
+
+        // 2. Tap the flag again — must unflag AND must NOT expand the caption text.
+        tap("chrome.flag")
+        XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4), "second tap unflags")
+        usleep(350_000)
+        XCTAssertEqual(find("chrome.title").frame.width, titleBefore.width, accuracy: 2, "unflagging must not expand caption")
+
+        // 3. Tapping the caption text itself still expands it (scale 0.9 -> 1.0 widens title frame).
+        tap("chrome.title")
+        usleep(350_000)
+        XCTAssertGreaterThan(find("chrome.title").frame.width, titleBefore.width + 10, "tapping caption still expands text")
+    }
+
     func testCaptionActions() {
         launch()
         tap("chrome.flag")
-        XCTAssertTrue(app.buttons["Flagged for review"].firstMatch.waitForExistence(timeout: 4), "the flag stays lit")
+        XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4), "the flag stays lit and can be removed")
+        tap("chrome.flag")
+        XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4), "tapping again unflags")
+        tap("chrome.flag")
+        XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4), "can flag again cleanly")
         tap("chrome.copyLink")
         tap("chrome.save")
         shot("actions")
@@ -215,7 +247,7 @@ final class NativeAuditUITests: NativeUITestCase {
         at(0.2, 0.09).tap(); wait("tap over the hidden header reaches the video") { $0["paused"] == "1" }
         at(0.5, 0.4).tap(); wait("plays") { $0["playing"] == "1" }
         tap("chrome.flag")
-        XCTAssertTrue(app.buttons["Flagged for review"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4))
         tap("chrome.save")
         tap("chrome.share")
         let sheet = app.otherElements["ActivityListView"].firstMatch

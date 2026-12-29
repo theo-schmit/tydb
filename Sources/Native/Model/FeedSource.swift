@@ -12,6 +12,8 @@ public protocol FeedSource: Sendable {
     func widgetHistory(limit: Int) async throws -> [FeedItem]
     /// Flag for review, with the saved sharer name when there is one.
     func flag(_ item: FeedItem, name: String?) async throws
+    /// Remove this user's own flag, passing the name used when flagging.
+    func unflag(_ item: FeedItem, name: String?) async throws
     /// Like, or take it back; the new count.
     func like(_ id: String, _ liked: Bool) async throws -> Int
     /// The review queue's topics.
@@ -22,6 +24,7 @@ public protocol FeedSource: Sendable {
 
 public extension FeedSource {
     func widgetHistory(limit: Int) async throws -> [FeedItem] { [] }
+    func unflag(_ item: FeedItem, name: String?) async throws {}
     func like(_ id: String, _ liked: Bool) async throws -> Int { throw URLError(.unsupportedURL) }
     func reviewTopics() async throws -> [Topic] { [] }
     func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt { throw URLError(.unsupportedURL) }
@@ -141,6 +144,20 @@ public struct LiveFeedSource: FeedSource {
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONEncoder().encode(["id": item.id, "name": name].compactMapValues { $0 })
+        let (_, resp) = try await session.data(for: r)
+        try Self.check(resp)
+    }
+
+    public func unflag(_ item: FeedItem, name: String?) async throws {
+        var r = URLRequest(url: URL(string: "/api/flag", relativeTo: base)!.absoluteURL, timeoutInterval: 12)
+        r.httpMethod = "POST"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        struct UnflagBody: Encodable {
+            let id: String
+            let flagged: Bool
+            let name: String?
+        }
+        r.httpBody = try JSONEncoder().encode(UnflagBody(id: item.id, flagged: false, name: name))
         let (_, resp) = try await session.data(for: r)
         try Self.check(resp)
     }

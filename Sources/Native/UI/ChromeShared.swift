@@ -88,18 +88,63 @@ enum ReviewHold {
     static let seconds = 2.0, slop: CGFloat = 12
 }
 
-/// Flag-for-review decisions for this session, so scrolling away and back keeps the filled flag (the site's
-/// `sessionDecisions`). The engine's `flag` action does the network write.
+/// Flag-for-review decisions persisted locally in `UserDefaults` so scrolling away,
+/// switching lanes, or relaunching the app remembers which memes this user flagged
+/// (along with the sharer name used) and lets them unflag their own flag cleanly.
 @MainActor @Observable
-final class FlagStore {
-    static let shared = FlagStore()
-    private(set) var flagged: Set<String> = []
+public final class FlagStore {
+    public static let shared = FlagStore()
+    static let defaultsKey = "tydbFlaggedIDs"
+
+    private let defaults: UserDefaults
+    private var entries: [String: String]
+
+    public var flagged: Set<String> { Set(entries.keys) }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.entries = defaults.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
+    }
+
+    public func isFlagged(_ id: String) -> Bool { entries[id] != nil }
+
+    public func savedName(for id: String) -> String? {
+        guard let raw = entries[id], !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    public func toggle(_ item: FeedItem, _ actions: FeedActions, currentName: String? = SharerName.current) {
+        if isFlagged(item.id) {
+            let name = savedName(for: item.id)
+            unflag(item.id)
+            actions.unflag(item, name)
+        } else {
+            entries[item.id] = currentName ?? ""
+            persist()
+            actions.flag(item)
+        }
+    }
+
     func flag(_ item: FeedItem, _ actions: FeedActions) {
-        guard !flagged.contains(item.id) else { return }
-        flagged.insert(item.id)
+        guard !isFlagged(item.id) else { return }
+        entries[item.id] = SharerName.current ?? ""
+        persist()
         actions.flag(item)
     }
-    func unflag(_ id: String) { flagged.remove(id) }
+
+    public func restoreFlagged(_ id: String, name: String?) {
+        entries[id] = name ?? ""
+        persist()
+    }
+
+    public func unflag(_ id: String) {
+        guard entries.removeValue(forKey: id) != nil else { return }
+        persist()
+    }
+
+    private func persist() {
+        defaults.set(entries, forKey: Self.defaultsKey)
+    }
 }
 
 enum ChromeClipboard {

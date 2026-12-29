@@ -80,6 +80,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             LikeStore.shared.toggle(item, source: self.store.source)
         }
         actions.flag = { [weak self] in self?.flag($0) }
+        actions.unflag = { [weak self] in self?.unflag($0, name: $1) }
         actions.save = { SaveManager.shared.enqueue(url: $0.url, fileName: $0.fileName) }
         actions.enterReview = { [weak self] in self?.enterReview() }
         actions.exitReview = { [weak self] in self?.exitReview() }
@@ -1062,6 +1063,15 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
             do { try await source.flag(item, name: SharerName.current) } catch {
                 FlagStore.shared.unflag(item.id)     // it did not happen, so it must not look as if it had
                 self.say("Couldn't flag this meme", "tyDB didn't accept it. Try again in a moment.")
+            }
+        }
+    }
+
+    private func unflag(_ item: FeedItem, name: String?) {
+        Task { [source = store.source] in
+            do { try await source.unflag(item, name: name) } catch {
+                FlagStore.shared.restoreFlagged(item.id, name: name)
+                self.say("Couldn't remove flag", "tyDB didn't accept it. Try again in a moment.")
             }
         }
     }
