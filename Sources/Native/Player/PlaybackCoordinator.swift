@@ -88,10 +88,11 @@ final class PlaybackCoordinator {
         slot.player.automaticallyWaitsToMinimizeStalling = false
         slot.player.isMuted = NativeSettings.shared.isMuted
         slot.player.preventsDisplaySleepDuringVideoPlayback = true
-        slot.observations = [slot.player.observe(\.rate, options: [.new]) { [weak self, weak slot] _, _ in
+        nonisolated(unsafe) weak var weakSlot = slot
+        slot.observations = [slot.player.observe(\.rate, options: [.new]) { [weak self] _, _ in
             // Our own rate changes land here synchronously, so an overlap inside one turn would be counted.
-            let check = {
-                guard let self, let slot else { return }
+            let check: @MainActor @Sendable () -> Void = {
+                guard let self, let slot = weakSlot else { return }
                 if slot.player.rate > 0, (slot.item?.id != self.activeID || self.shouldHold) {
                     slot.player.pause()
                 }

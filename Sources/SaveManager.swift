@@ -232,7 +232,8 @@ final class SaveManager {
         lastPushed = progress
         let content = ActivityContent(state: state, staleDate: nil)
         if let activity {
-            Task { await activity.update(content) }
+            nonisolated(unsafe) let act = activity
+            Task { await act.update(content) }
         } else if !jobs.allSatisfy(\.isSettled) {
             activity = try? Activity.request(attributes: DownloadAttributes(), content: content)
         }
@@ -242,7 +243,8 @@ final class SaveManager {
     private func endActivity(after seconds: Double = 0) {
         guard let a = activity else { return }
         activity = nil
-        Task { await a.end(nil, dismissalPolicy: seconds > 0 ? .after(.now + seconds) : .immediate) }
+        nonisolated(unsafe) let act = a
+        Task { await act.end(nil, dismissalPolicy: seconds > 0 ? .after(.now + seconds) : .immediate) }
     }
 
     // MARK: Photos

@@ -1059,19 +1059,26 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     // MARK: flag + share
 
     private func flag(_ item: FeedItem) {
-        Task { [source = store.source] in
-            do { try await source.flag(item, name: SharerName.current) } catch {
-                FlagStore.shared.unflag(item.id)     // it did not happen, so it must not look as if it had
-                self.say("Couldn't flag this meme", "tyDB didn't accept it. Try again in a moment.")
+        let source = store.source
+        let name = FlagStore.shared.savedName(for: item.id) ?? SharerName.current
+        FlagStore.shared.enqueue(itemId: item.id) { [weak self] in
+            do { try await source.flag(item, name: name) } catch {
+                if FlagStore.shared.isFlagged(item.id) {
+                    FlagStore.shared.unflag(item.id)     // it did not happen, so it must not look as if it had
+                }
+                self?.say("Couldn't flag this meme", "tyDB didn't accept it. Try again in a moment.")
             }
         }
     }
 
     private func unflag(_ item: FeedItem, name: String?) {
-        Task { [source = store.source] in
+        let source = store.source
+        FlagStore.shared.enqueue(itemId: item.id) { [weak self] in
             do { try await source.unflag(item, name: name) } catch {
-                FlagStore.shared.restoreFlagged(item.id, name: name)
-                self.say("Couldn't remove flag", "tyDB didn't accept it. Try again in a moment.")
+                if !FlagStore.shared.isFlagged(item.id) {
+                    FlagStore.shared.restoreFlagged(item.id, name: name)
+                }
+                self?.say("Couldn't remove flag", "tyDB didn't accept it. Try again in a moment.")
             }
         }
     }

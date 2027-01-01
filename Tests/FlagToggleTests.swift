@@ -15,21 +15,15 @@ final class FlagToggleTests: XCTestCase {
         UserDefaults().removePersistentDomain(forName: suiteName)
     }
 
-    private func makeItem(id: String = "4242") -> FeedItem {
+    private func makeItem(id: String = "4242", flaggedBy: [String]? = nil) -> FeedItem {
         FeedItem(
             id: id,
             mediaType: .image,
-            url: URL(string: "https://media.test/\(id).jpg")!,
-            poster: nil,
+            fileName: "\(id).jpg",
             title: "Test Meme",
             description: "Description",
-            transcript: nil,
-            transcriptOriginal: nil,
-            transcriptLanguage: nil,
-            songTitle: nil,
-            songArtist: nil,
-            dateUploaded: nil,
-            fileName: "\(id).jpg"
+            flaggedBy: flaggedBy,
+            url: URL(string: "https://media.test/\(id).jpg")!
         )
     }
 
@@ -71,6 +65,27 @@ final class FlagToggleTests: XCTestCase {
     }
 
     @MainActor
+    func testFlagStoreRecognizesServerFlaggedByFromOlderBuildAndUnflagsIt() {
+        // Older TestFlight build flagged item "888" as "Silas" with nothing in UserDefaults
+        let item = makeItem(id: "888", flaggedBy: ["Marco", "Silas"])
+        let store = FlagStore(defaults: defaults)
+
+        XCTAssertFalse(store.isFlagged(item.id))
+        XCTAssertTrue(store.isFlagged(item, currentName: "Silas"))
+        XCTAssertFalse(store.isFlagged(item, currentName: "Theo"))
+
+        var unflagCalls: [(String, String?)] = []
+        var actions = FeedActions()
+        actions.unflag = { item, name in unflagCalls.append((item.id, name)) }
+
+        store.toggle(item, actions, currentName: "Silas")
+        XCTAssertFalse(store.isFlagged(item, currentName: "Silas"))
+        XCTAssertEqual(unflagCalls.count, 1)
+        XCTAssertEqual(unflagCalls[0].0, "888")
+        XCTAssertEqual(unflagCalls[0].1, "Silas")
+    }
+
+    @MainActor
     func testFlagStoreRestoreOnServerError() {
         let store = FlagStore(defaults: defaults)
         store.restoreFlagged("999", name: "Silas")
@@ -78,11 +93,53 @@ final class FlagToggleTests: XCTestCase {
         XCTAssertEqual(store.savedName(for: "999"), "Silas")
     }
 
+    @MainActor
+    func testFlagStoreSerializesRapidFlagThenUnflagPerItem() async {
+        let store = FlagStore(defaults: defaults)
+        var events: [String] = []
+
+        let t1 = store.enqueue(itemId: "123") {
+            events.append("flag:start")
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            events.append("flag:end")
+        }
+        let t2 = store.enqueue(itemId: "123") {
+            events.append("unflag:start")
+            events.append("unflag:end")
+        }
+        _ = await t1.value
+        _ = await t2.value
+
+        XCTAssertEqual(events, ["flag:start", "flag:end", "unflag:start", "unflag:end"])
+    }
+
+    func testReviewSourceForwardsUnflag() async throws {
+        final class SpySource: FeedSource, @unchecked Sendable {
+            private let lock = NSLock()
+            var unflagged: [(String, String?)] = []
+            func page(_ request: FeedPageRequest) async throws -> FeedPage { FeedPage(items: []) }
+            func topics() async throws -> [Topic] { [] }
+            func item(id: String) async throws -> FeedItem? { nil }
+            func flag(_ item: FeedItem, name: String?) async throws {}
+            func unflag(_ item: FeedItem, name: String?) async throws {
+                lock.withLock { unflagged.append((item.id, name)) }
+            }
+        }
+        let spy = SpySource()
+        let review = ReviewSource(base: spy)
+        try await review.unflag(makeItem(id: "321"), name: "Theo")
+        XCTAssertEqual(spy.unflagged.count, 1)
+        XCTAssertEqual(spy.unflagged[0].0, "321")
+        XCTAssertEqual(spy.unflagged[0].1, "Theo")
+    }
+
     func testLiveFeedSourceUnflagPostsFlaggedFalseWithName() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
         let session = URLSession(configuration: config)
-        let source = LiveFeedSource(base: URL(string: "https://memes.test")!, session: session)
+        var source = LiveFeedSource()
+        source.base = URL(string: "https://memes.test")!
+        source.session = session
 
         final class Capture: @unchecked Sendable {
             private let lock = NSLock()

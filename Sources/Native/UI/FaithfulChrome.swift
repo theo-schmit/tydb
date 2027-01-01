@@ -585,7 +585,7 @@ struct FaithfulItemOverlay: View {
     }
 
     private var flagButton: some View {
-        let flagged = flags.isFlagged(item.id)
+        let flagged = flags.isFlagged(item)
         return actionButton(id: "chrome.flag", label: flagged ? "Remove flag" : "Flag for review", lit: flagged) {
             flags.toggle(item, actions)
         } icon: {
@@ -594,7 +594,7 @@ struct FaithfulItemOverlay: View {
                 SiteGlyph(d: SiteIcon.flag)
             }
         }
-        .accessibilityAddTraits(flagged ? [.isSelected, .isToggle] : .isToggle)
+        .accessibilityAddTraits(flagged ? .isSelected : [])
     }
 
     private var saveButton: some View {
@@ -648,9 +648,9 @@ struct FaithfulItemOverlay: View {
                 .opacity(open ? 1 : 0).allowsHitTesting(false)
         }
         .contentShape(Rectangle()).chromeTarget(!playback.isImmersive)
-        .onTapGesture { open.toggle() }
         // Quiet, it cannot be scrolled back to its buttons.
         .onChange(of: open) { _, open in if !open { captionScroll.scrollTo(edge: .top) } }
+        .accessibilityValue(open ? "expanded" : "collapsed")
         .accessibilityIdentifier("chrome.caption")
     }
 
@@ -677,9 +677,14 @@ struct FaithfulItemOverlay: View {
             }
             .padding(.vertical, -8)
 
-            Text(Caption.title(item)).font(Inter.bold(16)).foregroundStyle(.white).lineSpacing(4.64)
-                .padding(.vertical, 2.32).padding(.top, 5).opacity(dim)
-                .accessibilityIdentifier("chrome.title")
+            Button { open.toggle() } label: {
+                Text(Caption.title(item)).font(Inter.bold(16)).foregroundStyle(.white).lineSpacing(4.64)
+                    .padding(.vertical, 2.32).padding(.top, 5).opacity(dim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chrome.title")
 
             if let t = Caption.transcripts(item) {
                 block {
@@ -694,24 +699,37 @@ struct FaithfulItemOverlay: View {
                             .buttonStyle(.plain).accessibilityIdentifier("chrome.transcriptToggle")
                         }
                     }
-                    para(showOriginal ? (t.original ?? t.english) : t.english).accessibilityIdentifier("chrome.transcript")
+                    Button { open.toggle() } label: {
+                        para(showOriginal ? (t.original ?? t.english) : t.english)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chrome.transcript")
                 }
             }
-            if let song = Caption.song(item) {
-                block { label("song"); para(song) }
-            }
-            if let d = item.description {
-                block { label("description"); para(d) }
-            }
-            // The stat pair sits last on a phone, in two 157.55pt tracks.
-            HStack(alignment: .top, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) { label("media type"); para(item.mediaType.rawValue) }
-                    .frame(width: 157.55, alignment: .leading)
-                if let d = Caption.date(item.dateUploaded) {
-                    VStack(alignment: .leading, spacing: 0) { label("date uploaded"); para(d) }.accessibilityIdentifier("chrome.date")
+            Button { open.toggle() } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let song = Caption.song(item) {
+                        block { label("song"); para(song) }
+                    }
+                    if let d = item.description {
+                        block { label("description"); para(d) }
+                    }
+                    // The stat pair sits last on a phone, in two 157.55pt tracks.
+                    HStack(alignment: .top, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) { label("media type"); para(item.mediaType.rawValue) }
+                            .frame(width: 157.55, alignment: .leading)
+                        if let d = Caption.date(item.dateUploaded) {
+                            VStack(alignment: .leading, spacing: 0) { label("date uploaded"); para(d) }.accessibilityIdentifier("chrome.date")
+                        }
+                    }
+                    .padding(.top, 5).opacity(dim)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.top, 5).opacity(dim)
+            .buttonStyle(.plain)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

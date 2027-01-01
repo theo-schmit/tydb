@@ -98,6 +98,10 @@ public final class FlagStore {
 
     private let defaults: UserDefaults
     private var entries: [String: String]
+    /// Items explicitly unflagged during this session (overrides stale `item.flaggedBy` on in-memory models).
+    private var clearedByUser: Set<String> = []
+    /// Per-item tail task so rapid flag/unflag requests execute strictly in order.
+    @ObservationIgnored private var pendingByItem: [String: Task<Void, Never>] = [:]
 
     public var flagged: Set<String> { Set(entries.keys) }
 
@@ -108,38 +112,68 @@ public final class FlagStore {
 
     public func isFlagged(_ id: String) -> Bool { entries[id] != nil }
 
+    /// True if flagged locally in `UserDefaults`, or if the server already lists `currentName`
+    /// in `item.flaggedBy` (e.g. flagged on an older build before local persistence existed)
+    /// and the user has not unflagged it in this session.
+    public func isFlagged(_ item: FeedItem, currentName: String? = SharerName.current) -> Bool {
+        if entries[item.id] != nil { return true }
+        if clearedByUser.contains(item.id) { return false }
+        guard let clean = currentName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !clean.isEmpty,
+              let names = item.flaggedBy else { return false }
+        return names.contains(clean)
+    }
+
     public func savedName(for id: String) -> String? {
         guard let raw = entries[id], !raw.isEmpty else { return nil }
         return raw
     }
 
     public func toggle(_ item: FeedItem, _ actions: FeedActions, currentName: String? = SharerName.current) {
-        if isFlagged(item.id) {
-            let name = savedName(for: item.id)
+        let cleanCurrent = currentName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveCurrent = (cleanCurrent?.isEmpty == false) ? cleanCurrent : nil
+        if isFlagged(item, currentName: effectiveCurrent) {
+            let name = savedName(for: item.id) ?? effectiveCurrent
             unflag(item.id)
             actions.unflag(item, name)
         } else {
-            entries[item.id] = currentName ?? ""
+            clearedByUser.remove(item.id)
+            entries[item.id] = effectiveCurrent ?? ""
             persist()
             actions.flag(item)
         }
     }
 
     func flag(_ item: FeedItem, _ actions: FeedActions) {
-        guard !isFlagged(item.id) else { return }
+        guard !isFlagged(item) else { return }
+        clearedByUser.remove(item.id)
         entries[item.id] = SharerName.current ?? ""
         persist()
         actions.flag(item)
     }
 
     public func restoreFlagged(_ id: String, name: String?) {
+        clearedByUser.remove(id)
         entries[id] = name ?? ""
         persist()
     }
 
     public func unflag(_ id: String) {
+        clearedByUser.insert(id)
         guard entries.removeValue(forKey: id) != nil else { return }
         persist()
+    }
+
+    /// Serializes async flag/unflag work per item so a quick unflag never overtakes an in-flight flag.
+    @discardableResult
+    public func enqueue(itemId: String, operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = pendingByItem[itemId]
+        let task = Task { @MainActor in
+            _ = await previous?.value
+            await operation()
+        }
+        pendingByItem[itemId] = task
+        return task
     }
 
     private func persist() {

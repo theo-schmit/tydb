@@ -132,40 +132,48 @@ final class NativeAuditUITests: NativeUITestCase {
 
     func testFlagThenUnflagDoesNotExpandCaption() {
         launch()
-        let titleBefore = find("chrome.title").frame
+        let caption = find("chrome.caption")
         let flag = find("chrome.flag")
         // Ensure we start unflagged even if a previous test run left UserDefaults dirty.
         if flag.label == "Remove flag" {
             tap("chrome.flag")
             XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4))
         }
+        XCTAssertEqual(caption.value as? String, "collapsed", "caption starts collapsed")
 
         // 1. Flag the item — must NOT expand the caption text.
         tap("chrome.flag")
         XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4), "first tap flags")
-        usleep(350_000)
-        XCTAssertEqual(find("chrome.title").frame.width, titleBefore.width, accuracy: 2, "flagging must not expand caption")
+        usleep(250_000)
+        XCTAssertEqual(caption.value as? String, "collapsed", "flagging must not expand caption")
 
         // 2. Tap the flag again — must unflag AND must NOT expand the caption text.
         tap("chrome.flag")
         XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4), "second tap unflags")
-        usleep(350_000)
-        XCTAssertEqual(find("chrome.title").frame.width, titleBefore.width, accuracy: 2, "unflagging must not expand caption")
+        usleep(250_000)
+        XCTAssertEqual(caption.value as? String, "collapsed", "unflagging must not expand caption")
 
-        // 3. Tapping the caption text itself still expands it (scale 0.9 -> 1.0 widens title frame).
+        // 3. Tapping the caption text itself still expands it.
         tap("chrome.title")
         usleep(350_000)
-        XCTAssertGreaterThan(find("chrome.title").frame.width, titleBefore.width + 10, "tapping caption still expands text")
+        XCTAssertEqual(caption.value as? String, "expanded", "tapping caption still expands text")
     }
 
     func testCaptionActions() {
         launch()
+        if find("chrome.flag").label == "Remove flag" {
+            tap("chrome.flag")
+            XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4))
+        }
         tap("chrome.flag")
         XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4), "the flag stays lit and can be removed")
         tap("chrome.flag")
         XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4), "tapping again unflags")
         tap("chrome.flag")
         XCTAssertTrue(app.buttons["Remove flag"].firstMatch.waitForExistence(timeout: 4), "can flag again cleanly")
+        // Leave unflagged so subsequent tests start clean.
+        tap("chrome.flag")
+        XCTAssertTrue(app.buttons["Flag for review"].firstMatch.waitForExistence(timeout: 4))
         tap("chrome.copyLink")
         tap("chrome.save")
         shot("actions")

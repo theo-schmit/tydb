@@ -48,6 +48,7 @@ struct ReviewSource: FeedSource {
     func topics() async throws -> [Topic] { try await base.reviewTopics() }
     func item(id: String) async throws -> FeedItem? { try await base.item(id: id) }
     func flag(_ item: FeedItem, name: String?) async throws { try await base.flag(item, name: name) }
+    func unflag(_ item: FeedItem, name: String?) async throws { try await base.unflag(item, name: name) }
     func review(_ id: String, _ action: ReviewAction, undoing: ReviewReceipt?) async throws -> ReviewReceipt {
         try await base.review(id, action, undoing: undoing)
     }
