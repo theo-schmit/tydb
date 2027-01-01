@@ -185,7 +185,8 @@ final class PlaybackCoordinator {
     /// Make `item` the one playing: pause every other slot, then start it, in this same turn.
     func activate(_ item: FeedItem?) {
         guard item?.id != activeID else { return }
-        if let old = activeItem { playbacks[old.id]?.isActive = false; playbacks[old.id]?.isPlaying = false }
+        let previous = activeItem
+        if let old = previous { playbacks[old.id]?.isActive = false; playbacks[old.id]?.isPlaying = false }
         activeItem = item
         userPaused = false
         scrubbing = false
@@ -195,6 +196,26 @@ final class PlaybackCoordinator {
             prepare([item] + slots.compactMap(\.item))
         }
         for slot in slots where slot.item?.id != item?.id { slot.player.pause() }
+        // Rewind the video we just left once it has slid off screen, so its frame stays put while leaving
+        // and is already back at 0:00 if it comes back into view.
+        if let old = previous, old.isVideo,
+           let oldSlot = slots.first(where: { $0.item?.id == old.id }),
+           let oldPlayerItem = oldSlot.player.currentItem {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(0.6))
+                guard let self, oldSlot.player.currentItem === oldPlayerItem, oldSlot.item?.id != self.activeID else { return }
+                await oldSlot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
+        // Returning to a video whose playhead is still past 0:00 (e.g. rapid swipe back before the
+        // off-screen rewind fired): restart cleanly from 0:00 with zero tolerance before starting playback.
+        if let item, item.isVideo,
+           let slot = slots.first(where: { $0.item?.id == item.id }) {
+            let current = slot.player.currentTime()
+            if current.isNumeric && current.seconds > 0 {
+                slot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
         if let item { playbacks[item.id]?.isActive = true }
         applyRate()
         onStateChange()

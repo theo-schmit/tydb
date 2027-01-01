@@ -645,6 +645,71 @@ final class NativeEnginePlaybackTests: XCTestCase {
         pager.open(URL(string: "https://tyepicdb.com/v/fmain-12")!)
         try await until("linked meme playing") { self.c.activeID == "fmain-12" && self.c.playingCount == 1 }
     }
+
+    /// Leaving a video in any direction (vertical down/up, horizontal right/left) and returning restarts it at 0:00,
+    /// while pausing/unpausing or toggling immersive mode on the same video keeps its playhead intact.
+    func testVideoRestartsFromZeroOnReturnInAllDirections() async throws {
+        func advanceActive(to seconds: Double) async throws -> FeedItem {
+            let item = try XCTUnwrap(c.activeItem)
+            try await until("duration") { self.c.time(of: item).duration > seconds + 0.5 }
+            c.seek(to: seconds)
+            let p = try XCTUnwrap(c.player(for: item.id))
+            try await until("seeked past \(seconds)s") { p.currentTime().seconds >= seconds - 0.15 }
+            return item
+        }
+
+        func assertRestartedNearZero(_ item: FeedItem, _ note: String, line: UInt = #line) async throws {
+            let p = try XCTUnwrap(c.player(for: item.id), line: line)
+            try await until("restarted \(note)", 2) {
+                self.c.activeID == item.id && p.rate > 0 && p.currentTime().seconds < 0.6
+            }
+            XCTAssertLessThan(p.currentTime().seconds, 0.6, note, line: line)
+            assertOnlyActivePlays(note, line: line)
+        }
+
+        // 1. Pause/unpause and immersive toggle on the SAME video must NOT restart.
+        let first = try await advanceActive(to: 2.5)
+        c.togglePause()
+        XCTAssertEqual(c.playingCount, 0)
+        c.togglePause()
+        XCTAssertEqual(c.playingCount, 1)
+        XCTAssertGreaterThan(c.time(of: first).current, 2.0, "pause/unpause keeps playhead")
+
+        pager.setImmersive(true)
+        try await Task.sleep(for: .milliseconds(100))
+        pager.setImmersive(false)
+        XCTAssertGreaterThan(c.time(of: first).current, 2.0, "immersive toggle keeps playhead")
+
+        // 2. Vertical down then return up -> first restarts at 0:00.
+        try await flick(.down)
+        try await until("settled down", 2) { !self.pager.isSettling && self.c.activeID == "fmain-1" }
+        let second = try await advanceActive(to: 2.5)
+        try await flick(.up)
+        try await until("settled back up", 2) { !self.pager.isSettling && self.c.activeID == first.id }
+        try await assertRestartedNearZero(first, "vertical down -> up")
+
+        // 3. Vertical up then return down -> second restarts at 0:00.
+        try await flick(.down)
+        try await until("settled back down", 2) { !self.pager.isSettling && self.c.activeID == second.id }
+        try await assertRestartedNearZero(second, "vertical up -> down")
+
+        // 4. Horizontal right into side lane and return left -> both lanes restart at 0:00 on return.
+        try await until("side lane ready", 3) { self.pager.store.neighbor(.right) != nil }
+        _ = try await advanceActive(to: 2.5)
+        try await flick(.right)
+        try await until("settled right", 2) { !self.pager.isSettling && self.pager.store.depth == 1 }
+        let side = try await advanceActive(to: 2.5)
+
+        try await flick(.left)
+        try await until("settled left", 2) { !self.pager.isSettling && self.pager.store.depth == 0 && self.c.activeID == second.id }
+        try await assertRestartedNearZero(second, "horizontal right -> left")
+
+        try await flick(.right)
+        try await until("settled back right", 2) { !self.pager.isSettling && self.pager.store.depth == 1 && self.c.activeID == side.id }
+        try await assertRestartedNearZero(side, "horizontal left -> right")
+
+        XCTAssertEqual(c.maxPlayingObserved, 1, "never two videos playing at once")
+    }
 }
 
 /// A source that fails, then works.

@@ -419,6 +419,22 @@ struct FaithfulSplash: View {
                                                  .init(color: .black, location: 0.745), .init(color: .clear, location: 1)],
                                          startPoint: .leading, endPoint: .trailing))
                     .padding(.top, 22)
+
+                    if !state.isReview {
+                        Button {
+                            searching = false
+                            actions.openWrapped()
+                        } label: {
+                            Text("2026 Wrapped")
+                                .font(Inter.regular(14))
+                                .foregroundStyle(.white.opacity(0.6))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 14)
+                        .accessibilityIdentifier("chrome.wrapped")
+                    }
                     Spacer()
                     Button(action: actions.leaveStart) {
                         SiteGlyph(d: SiteIcon.chevronDown, box: 24, weight: 2, size: 24).foregroundStyle(.white)

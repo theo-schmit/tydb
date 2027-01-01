@@ -159,6 +159,32 @@ final class NativeAuditUITests: NativeUITestCase {
         XCTAssertEqual(caption.value as? String, "expanded", "tapping caption still expands text")
     }
 
+    func testWrappedOpensAndCapturesScreenshots() {
+        launch()
+        tap("chrome.topics")
+        _ = find("chrome.wrapped")
+        tap("chrome.wrapped")
+        _ = find("chrome.wrappedClose")
+        usleep(500_000)
+
+        let outDir = "/Users/theo/tydb-shots-export/ios-wrapped"
+        try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+        func saveShot(_ name: String) {
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(outDir)/\(name).png"))
+        }
+
+        saveShot("01-cover")
+        for (idx, name) in [(1, "02-first-last"), (2, "03-timeline"), (3, "04-biggest-day"), (4, "05-hours"), (5, "06-subjects"), (6, "07-character"), (7, "08-song"), (8, "09-posters"), (9, "10-features"), (10, "11-recap")] {
+            _ = idx
+            at(0.5, 0.72).press(forDuration: 0.01, thenDragTo: at(0.5, 0.22), withVelocity: .fast, thenHoldForDuration: 0)
+            usleep(450_000)
+            saveShot(name)
+        }
+
+        tap("chrome.wrappedClose")
+        gone("chrome.wrappedClose")
+    }
+
     func testCaptionActions() {
         launch()
         if find("chrome.flag").label == "Remove flag" {

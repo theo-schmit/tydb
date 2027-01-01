@@ -65,6 +65,7 @@ public struct FeedActions {
     public var share: (FeedItem) -> Void = { _ in }
     public var save: (FeedItem) -> Void = { _ in }
     public var openMenu: () -> Void = {}
+    public var openWrapped: () -> Void = {}
     public var enterReview: () -> Void = {}
     public var exitReview: () -> Void = {}
     /// Keep or delete in review mode; nil takes the decision back. Not set outside review mode.

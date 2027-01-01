@@ -85,6 +85,7 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         actions.enterReview = { [weak self] in self?.enterReview() }
         actions.exitReview = { [weak self] in self?.exitReview() }
         actions.openMenu = { [weak self] in self?.present(UIHostingController(rootView: MenuSheet(webView: nil)), animated: true) }
+        actions.openWrapped = { [weak self] in self?.presentWrapped() }
 
         headerContainer.frame = view.bounds
         headerContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1089,6 +1090,30 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
         present(vc, animated: true)
     }
 
+    private func presentWrapped() {
+        guard presentedViewController == nil else { return }
+        coordinator.hold(.covered)
+        let initial: WrappedData? = NativeSettings.shared.useFixtures ? .fixture : nil
+        let screen = WrappedScreen(
+            onClose: { [weak self] in
+                self?.dismiss(animated: true) {
+                    self?.coordinator.release(.covered)
+                }
+            },
+            onOpenMeme: { [weak self] id in
+                self?.dismiss(animated: true) {
+                    self?.coordinator.release(.covered)
+                    self?.open(TyDBSite.url("/v/\(id)"))
+                }
+            },
+            initialData: initial
+        )
+        let vc = UIHostingController(rootView: screen)
+        vc.modalPresentationStyle = UIModalPresentationStyle.fullScreen
+        vc.view.backgroundColor = UIColor.black
+        present(vc, animated: true)
+    }
+
     // MARK: universal links
 
     /// `/v/<id>` shows that meme, then what is related to it. When opened from a widget or synced Live Activity
@@ -1096,6 +1121,10 @@ final class PagerViewController: UIViewController, UIGestureRecognizerDelegate, 
     /// through previously shown widgets. If it can't be fetched the web feed can still open it.
     func open(_ url: URL) {
         let parts = url.pathComponents
+        if parts.contains("wrapped") || url.host == "wrapped" {
+            presentWrapped()
+            return
+        }
         guard let i = parts.firstIndex(of: "v"), i + 1 < parts.count else { return }
         let id = parts[i + 1]
         if TyDBSite.isWidgetDeepLink(url) {
